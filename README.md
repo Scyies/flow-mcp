@@ -32,7 +32,7 @@ Only one tool can spend credits, `flow_generate`, and it is built not to surpris
 
 ## Requirements
 
-- macOS, or Windows 10 or 11
+- macOS, or Windows 10 or 11 (tested on Windows 10)
 - Node.js 24 or newer
 - A Google account that can use Flow, with Flow in English or Portuguese (see `FLOW_MCP_UI_LANG` for other languages)
 - Optional: `ffprobe`, to measure downloads (`brew install ffmpeg`, on Windows `winget install ffmpeg`)
