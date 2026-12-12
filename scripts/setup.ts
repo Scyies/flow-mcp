@@ -1,6 +1,6 @@
 // npm run setup: shows the settings, asks, then installs everything and waits for the sign-in.
 // Until the packages are installed it may import only Node's own modules.
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -9,6 +9,7 @@ import { withTab } from '../src/tab-lock.ts';
 import { run } from './run.ts';
 
 const SIGN_IN_MINUTES = 10;
+const WINDOWS = process.platform === 'win32';
 
 const log = (msg: string) => console.log(msg);
 
@@ -20,8 +21,9 @@ function showSettings(settings: Setting[]): void {
     log(`  ${name.padEnd(nameWidth)}  ${value.padEnd(valueWidth)}  (${source})`);
     log(`${meaning.replace(/^/gm, '      ')}\n`);
   }
+  const example = WINDOWS ? "$env:FLOW_MCP_HOME='~/flow-2'; npm run setup  (PowerShell)" : 'FLOW_MCP_HOME=~/flow-2 npm run setup';
   log('To change a setting:');
-  log('  1. Run setup again with the variable set, for example: FLOW_MCP_HOME=~/flow-2 npm run setup');
+  log(`  1. Run setup again with the variable set, for example: ${example}`);
   log('  2. Set the same variable in the "env" of the server\'s MCP registration, and for the browser:* scripts,');
   log('     so they all use the same value.\n');
 }
@@ -40,11 +42,11 @@ async function confirm(question: string): Promise<boolean> {
 function installPackages(): void {
   // npm refuses an allow-scripts setting from ~/.npmrc in an install that runs inside `npm run`
   const { npm_config_allow_scripts: _, ...env } = process.env;
-  const { status } = spawnSync('npm', ['install', '--no-audit', '--no-fund'], {
-    cwd: join(import.meta.dirname, '..'),
-    env,
-    stdio: ['ignore', 'inherit', 'inherit'],
-  });
+  const options: SpawnSyncOptions = { cwd: join(import.meta.dirname, '..'), env, stdio: ['ignore', 'inherit', 'inherit'] };
+  // Windows: npm is npm.cmd, which only a shell runs. The command is fixed text, without anything from outside
+  const { status } = WINDOWS
+    ? spawnSync('npm install --no-audit --no-fund', { ...options, shell: true })
+    : spawnSync('npm', ['install', '--no-audit', '--no-fund'], options);
   if (status !== 0) throw new Error('npm install failed (see its output above)');
 }
 
