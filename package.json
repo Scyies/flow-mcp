@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "description": "MCP server for Google Flow: quote, generate, upload and download images and videos from an AI agent",
+  "license": "MIT",
   "type": "module",
   "repository": {
     "type": "git",

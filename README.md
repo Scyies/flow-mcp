@@ -141,3 +141,7 @@ Settings are environment variables. Set them for `npm run setup`, and in the `en
 | `npm run typecheck` | Checks the types |
 
 Node runs the TypeScript directly, so there is no build step.
+
+## License
+
+[MIT](LICENSE)
