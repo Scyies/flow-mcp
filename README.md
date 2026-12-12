@@ -17,7 +17,7 @@ Ask your agent things like:
 - *"How many Flow credits do I have left, and when do they reset?"*
 - *"What would an 8-second Veo 3.1 Lite clip in 9:16 cost?"*
 - *"Upload `~/Pictures/still.png` and make a video that begins with it. Spend 10 credits at most."*
-- *"Download every video in my project to `~/flow`."*
+- *"Download every video in my project to `~/Movies/flow`."*
 
 ## Careful with your credits
 
@@ -32,10 +32,10 @@ Only one tool can spend credits, `flow_generate`, and it is built not to surpris
 
 ## Requirements
 
-- macOS or Windows
+- macOS, or Windows 10 or 11 (tested on Windows 10)
 - Node.js 24 or newer
 - A Google account that can use Flow, with Flow in English or Portuguese (see `FLOW_MCP_UI_LANG` for other languages)
-- Optional: `ffprobe`, part of FFmpeg, to measure downloads
+- Optional: `ffprobe`, to measure downloads (`brew install ffmpeg`, on Windows `winget install ffmpeg`)
 
 ## Get started
 
@@ -59,7 +59,8 @@ browser profile, apart from your normal Chrome. The server never sees your passw
 claude mcp add --scope user flow -- node "$PWD/src/server.ts"
 ```
 
-For other clients, add this to their MCP configuration, with the full path to your copy:
+This works in PowerShell too. For other clients, add this to their MCP configuration, with the full path to your copy
+(on Windows such as `C:\\Users\\you\\flow-mcp\\src\\server.ts`, with each `\` doubled in JSON):
 
 ```json
 {
@@ -103,17 +104,19 @@ The exact behaviour is in the [reference](docs/reference.md).
 - **The account** is the one that is active in the server's browser, and every answer names it. To change it, start the
   browser with a window (`FLOW_MCP_HEADLESS=no`) and switch in Flow's account panel.
 - **What is stored on your computer**, in `~/.flow-mcp`: the browser, the signed-in profile, a record of each generation with
-  its prompt, and screenshots of errors. They can show your account. Keep that folder private.
+  its prompt, and screenshots of errors. They can show your account. Keep that folder private. On Windows it is in your
+  user folder, which other users can't read.
 - **While the browser runs**, any program on your computer can use its debugging port and act as your Flow account. Call
   `flow_stop` when you are done.
 
 ## Settings
 
-Settings are environment variables. Set them for `npm run setup`, and in the `env` of the MCP configuration.
+Settings are environment variables. Set them for `npm run setup`, and in the `env` of the MCP configuration. In a Mac's
+shell: `FLOW_MCP_HEADLESS=no npm run setup`. In PowerShell: `$env:FLOW_MCP_HEADLESS='no'; npm run setup`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FLOW_MCP_HOME` | `~/.flow-mcp` | The folder with the browser, the login, the records and the screenshots. A full path, or one that starts with `~/` |
+| `FLOW_MCP_HOME` | `~/.flow-mcp` | The folder with the browser, the login, the records and the screenshots. A full path, or one that starts with `~/` (on Windows also `~\`) |
 | `FLOW_MCP_CDP_PORT` | `9333` | The browser's debugging port, on this machine only |
 | `FLOW_MCP_HEADLESS` | `yes` | `no` shows the browser window. Setup always shows it, for the login |
 | `FLOW_MCP_UI_LANG` | `account` | `en` or `pt` opens Flow in that language, when your account uses another one |
