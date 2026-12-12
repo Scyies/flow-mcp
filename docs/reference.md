@@ -61,16 +61,14 @@ folder. They can show your account, and nothing deletes them.
 **Downloading.** `flow_download` saves the file that Flow keeps, in its original size, with no Save dialog. It is the same
 file as from Flow's own menu entry "Original size" ("Tamanho original"). It never makes a larger version.
 
-- `folder` is a full path, or one that starts with `~/`. A missing folder is made. On Windows a full path has a drive, such
-  as `C:\`, or is on a share, and `~\` works too.
-- `name` is the whole file name, such as `shot-1.mp4`, and is used as you write it. On Windows it can't have `\ : * ? " < > |`,
-  a dot or space at the end, or be a device name such as `CON` or `NUL.mp4`, and it has at most 255 characters (bytes on macOS). Without it, the name is the title, cut to
-  120 bytes, and the media id: `Woman_on_a_train_<media id>.jpg`. So far Flow's images were all JPEG and its videos MP4.
+- `folder` is a full path, or one that starts with `~/`. A missing folder is made.
+- `name` is the whole file name, such as `shot-1.mp4`, and is used as you write it. A name that the system would refuse or
+  change is an error that says why. Without it, the name is the title, cut to 120 bytes, and the media id: `Woman_on_a_train_<media id>.jpg`. So far Flow's images were all JPEG and its videos MP4.
 - A file that exists already is an error. With `overwrite: true` it is replaced, but only when the new one is complete.
 - Only what `flow_assets` lists as an image or a video with the state `success` can be downloaded. Older and upscaled
   versions can't.
 - The file gets its name when all of it has arrived and its size is the one that Flow gives. A download that fails leaves
-  no file, at most a folder that it made. One whose process is killed leaves a `.flow-….part` file in the folder, which macOS hides.
+  no file, at most a folder that it made. One whose process is killed leaves a `.flow-….part` file in the folder.
 - `duration` is `null` for an image. `prompt` and `model` are `null` for an upload. For an image that was edited by marking
   parts of it, `prompt` is what was asked for each part. `model` is the name that Flow shows, such as `Veo 3.1 - Lite`, or Flow's own key when it shows none.
 - `width` and `height` are as a player shows a video. An image that is only marked as turned (EXIF) is not turned here.
@@ -178,12 +176,10 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
   says who has the tab, such as "setup is waiting for the sign-in". `browser:status` first shows whether the
   browser runs, and waits only 5 seconds to read the account.
 - When a process ends or is killed, its turn ends with it. The turn is a lock on the file `tab.lock` in the home
-  folder. Don't delete that file while something runs. Another home has its own tab and its own lock. On Windows nobody
-  else can open a locked file, so the text about who has the tab is in `tab.holder` next to it.
+  folder. Don't delete that file while something runs. Another home has its own tab and its own lock.
 - When the client cancels a call that still waits, the call never runs. When it closes the connection, the same
   happens to every waiting call, and the server ends. A call that already has the tab finishes its work first (but `flow_generate` doesn't click any more),
-  but nobody gets its answer. Some clients kill the server 2 seconds after they close, which cuts that call short. On
-  Windows there are no signals between processes: a client that doesn't close the connection ends the server at once.
+  but nobody gets its answer. Some clients kill the server 2 seconds after they close, which cuts that call short.
 - A call that has had the tab for 40 seconds fails and closes the browser, so one that hangs doesn't block
   everything. The next call starts it again.
 - After one session calls `flow_stop`, the next call of another session starts the browser again.
@@ -193,9 +189,8 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
 The browser runs without a window (headless). To see what the tools do, set `FLOW_MCP_HEADLESS` to `no` in the `env` of the
 MCP configuration.
 
-The tools work while the Mac's screen is locked and its display is off, with a window and without one. While the Mac itself
-sleeps nothing runs, and a call that sleep interrupts fails. So keep a locked Mac awake for longer work, for example with
-`caffeinate -i -s`. On Windows this was not tried with a locked screen or a display that is off.
+The tools work while the screen is locked and the display is off, with a window and without one. While the computer
+itself sleeps nothing runs, and a call that sleep interrupts fails. So keep the computer awake for longer work.
 
 - The setting counts when the browser starts. One that is already open stays as it is, until `flow_stop`.
 - Setup always opens a window, because a person has to sign in there. If the browser runs without one, setup closes it
