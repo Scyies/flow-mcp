@@ -1,0 +1,84 @@
+// The turn to use the one Flow tab. Every tool and every command that touches the browser takes it first, so two of
+// them never work at the same moment, in one process or in several.
+// It imports no packages, because setup loads its files before it installs any.
+import { closeSync, constants, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { FlowConfig } from './config.ts';
+
+/** MCP clients give up after 60 s. This leaves half of that for the work itself. */
+const WAIT_SECONDS = 30;
+
+// macOS: opening the file also locks it, or fails when it is locked. Node has no name for this flag. macOS unlocks
+// the file when its process ends in any way, so a killed process blocks nobody.
+const O_EXLOCK = 0x20;
+const LOCKED = constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | O_EXLOCK;
+
+/** Changes what others read while they wait for the tab. Work that does so can take long, so nobody waits for its end. */
+type Say = (holder: string) => void;
+type Options = { signal?: AbortSignal; seconds?: number };
+
+/** What a tool gets with each call: `turn` runs work when the call has the tab, `signal` aborts when the client gives up. */
+export type Call = { turn: <T>(work: (say: Say) => Promise<T>, options?: Options) => Promise<T>; signal: AbortSignal };
+
+let lastInLine: Promise<unknown> = Promise.resolve();
+let endsSoon = false; // this process has the tab now, for work that doesn't take long
+let endedAt = 0; // when such work was last over
+
+/**
+ * Runs `work` when it has the tab to itself. `holder` is what others read while they wait, and `work` can change it
+ * with `say`. Calls of this process go in the order they came. Other processes take turns in no fixed order. It
+ * fails when other processes keep the tab too long, or when `signal` aborts before the turn comes. The wait for this
+ * process's own earlier calls has no limit, except for work that uses `say`. Work that began is not stopped.
+ */
+export function withTab<T>(
+  cfg: FlowConfig,
+  holder: string,
+  work: (say: Say) => Promise<T>,
+  options: Options = {},
+): Promise<T> {
+  const before = lastInLine;
+  const result = (async () => {
+    const file = await lock(cfg.lockFile, before, options);
+    // Always the same length, in one write, so a reader never sees a mix of two texts
+    const write = (text: string) => void writeSync(file, `${text}, process ${process.pid}`.padEnd(200), 0);
+    endsSoon = true;
+    try {
+      write(holder);
+      return await work((text) => ((endsSoon = false), write(text)));
+    } finally {
+      closeSync(file);
+      if (endsSoon) endedAt = Date.now();
+      endsSoon = false;
+    }
+  })();
+  lastInLine = Promise.allSettled([before, result]).then(() => {});
+  return result;
+}
+
+async function lock(path: string, before: Promise<unknown>, { signal, seconds = WAIT_SECONDS }: Options) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  let isNext = false;
+  before.then(() => (isNext = true));
+  for (const arrived = Date.now(); ; await sleep(100)) {
+    signal?.throwIfAborted();
+    const file = isNext ? openLocked(path) : null;
+    if (file !== null) return file;
+    if (!endsSoon && Date.now() > Math.max(arrived, endedAt) + seconds * 1000)
+      throw new Error(
+        `The Flow tab is in use: ${holderOf(path)}. Waited ${seconds} s for it. Try again later.`,
+      );
+  }
+}
+
+/** Who has the tab, or had it last. */
+export const holderOf = (path: string): string => readFileSync(path, 'utf8').trim();
+
+function openLocked(path: string): number | null {
+  try {
+    return openSync(path, LOCKED, 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EAGAIN') return null;
+    throw err;
+  }
+}

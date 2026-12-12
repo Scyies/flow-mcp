@@ -1,0 +1,35 @@
+{
+  "name": "flow-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server for Google Flow: quote, generate, upload and download images and videos from an AI agent",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Scyies/flow-mcp.git"
+  },
+  "os": [
+    "darwin"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.ts",
+    "browser:start": "node scripts/browser.ts start",
+    "browser:stop": "node scripts/browser.ts stop",
+    "browser:status": "node scripts/browser.ts status",
+    "test": "node --test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@puppeteer/browsers": "^3.3.2",
+    "playwright-core": "^1.66.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,251 @@
+// How the server reads Flow's composer, and when it believes the quote. The popups here hold what Flow showed on
+// 2026-12-12. Live behaviour is checked by hand against Flow.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { labelsFor } from '../src/labels.ts';
+import { checkedTotal, fits, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
+
+const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
+
+const english = await labelsFor({ evaluate: async () => 'en' } as never, null);
+
+/** A group of toggles: "16:9 *9:16" has 9:16 highlighted, "-x4" is turned off. */
+const group = (name: string, options: string) => ({
+  name,
+  options: options.split(' ').map((text) => ({ text: text.replace(/^[*-]/, ''), isOn: text[0] === '*', isOff: text[0] === '-' })),
+});
+
+const omni: Popup = {
+  summary: 'Vídeo · 720p · 8s x2',
+  groups: [
+    group('Modo', 'Imagem *Vídeo'),
+    group('Tipo de vídeo', 'Frames *Elementos'),
+    group('Proporção', '16:9 *9:16'),
+    group('Resolução do vídeo', '360p *720p'),
+    group('Quantidade de resultados', 'x1 *x2 x3 x4'),
+  ],
+  buttons: ['Selecionar família de modelos'],
+  model: 'Omni 1.2 Flash',
+  length: '8s',
+  quote: 'A geração vai usar 48 créditos',
+};
+const veo: Popup = {
+  ...omni,
+  groups: omni.groups.filter(({ name }) => name !== 'Resolução do vídeo'),
+  model: 'Veo 3.1 - Lite',
+  length: null,
+  quote: 'A geração vai usar 20 créditos',
+};
+const image: Popup = {
+  summary: '🍌 Nano Banana 3 x2',
+  groups: [
+    group('Modo', '*Imagem Vídeo'),
+    group('Resolução da imagem', '*1k 2k'),
+    group('Nível de raciocínio', 'Baixo *Médio Alto'),
+    group('Quantidade de resultados', 'x1 *x2 x3 x4'),
+  ],
+  buttons: ['Proporção: 16:9', 'Selecionar família de modelos'],
+  model: '🍌 Nano Banana 3',
+  length: null,
+  quote: 'A geração vai usar 0 créditos',
+};
+const replaced = (popup: Popup, name: string, by: ReturnType<typeof group>[]): Popup => ({
+  ...popup,
+  groups: popup.groups.flatMap((one) => (one.name === name ? by : [one])),
+});
+
+const omniSettings: Settings = { type: 'video', model: 'Omni 1.2 Flash', ratio: '9:16', resolution: '720p', length: 8, count: 2 };
+
+test('reads every setting from what Flow highlights', () => {
+  assert.deepEqual(settingsOf(omni, labels), omniSettings);
+  assert.deepEqual(settingsOf(image, labels), {
+    type: 'image', model: '🍌 Nano Banana 3', ratio: '16:9', resolution: '1k', length: null, count: 2,
+  });
+});
+
+test('reads the resolution and length that a model has without a choice', () => {
+  assert.deepEqual(settingsOf(veo, labels), { ...omniSettings, model: 'Veo 3.1 - Lite' });
+  const lite = { ...replaced(image, 'Resolução da imagem', []), model: '🍌 Nano Banana 2 Lite' };
+  assert.equal(settingsOf(lite, labels).resolution, null);
+});
+
+test('reads a length that Flow shows as toggles', () => {
+  const popup = { ...veo, groups: [...veo.groups, group('Duração do vídeo', '4s *6s 8s')] };
+  assert.equal(settingsOf(popup, labels).length, 6);
+});
+
+test('reads the settings and the total in English', () => {
+  const popup: Popup = {
+    summary: 'Video · 720p · 8s x2',
+    groups: [
+      group('Mode', 'Image *Video'),
+      group('Video type', 'Frames *Ingredients'),
+      group('Aspect ratio', '16:9 *9:16'),
+      group('Video resolution', '360p *720p'),
+      group('Output count', 'x1 *x2 x3 x4'),
+    ],
+    buttons: ['Select model family'],
+    model: 'Omni 1.2 Flash',
+    length: '8 Sec',
+    quote: 'Generating will use 48 credits',
+  };
+  assert.deepEqual(settingsOf(popup, english), omniSettings);
+  const veo = { ...popup, groups: popup.groups.filter(({ name }) => name !== 'Video resolution'), length: null, model: 'Veo 3.1 - Lite' };
+  assert.deepEqual(settingsOf(veo, english), { ...omniSettings, model: 'Veo 3.1 - Lite' });
+  const still = { ...popup, buttons: ['Aspect ratio: 16:9', 'Select model family'], groups: [group('Mode', '*Image Video'), group('Thinking level', 'Low *Medium High'), group('Output count', '*x1 x2')] };
+  assert.deepEqual(settingsOf(still, english), { type: 'image', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: null, length: null, count: 1 });
+  assert.equal(checkedTotal(popup.quote, [48], english), 48);
+  assert.equal(checkedTotal('Generating will use 1 credit', [1], english), 1);
+  assert.equal(checkedTotal('Generating will use 1200 credits', [1200], english), 1200);
+  assert.throws(() => checkedTotal(omni.quote, [48], english), /shows no quote that the server can read/);
+});
+
+test('a setting that cannot be read is an error, never a guess', () => {
+  const none = (name: string, options: string) => replaced(omni, name, [group(name, options)]);
+  assert.throws(() => settingsOf(replaced(omni, 'Modo', []), labels), /does not show "Modo".*src\/labels\.ts/);
+  assert.throws(() => settingsOf(none('Modo', 'Imagem *Clipe'), labels), /"Clipe".*src\/labels\.ts/);
+  assert.throws(() => settingsOf(none('Quantidade de resultados', 'x1 x2'), labels), /highlights no.*"Quantidade de resultados"/);
+  assert.throws(() => settingsOf(none('Quantidade de resultados', '*dois'), labels), /"dois"/);
+  assert.throws(() => settingsOf(none('Resolução do vídeo', '360p 720p'), labels), /highlights no.*"Resolução do vídeo"/);
+  assert.throws(() => settingsOf({ ...omni, model: null }, labels), /does not show "Selecionar família de modelos"/);
+  assert.throws(() => settingsOf({ ...veo, summary: 'Vídeo x2' }, labels), /"Vídeo x2"/);
+  assert.throws(() => settingsOf({ ...image, buttons: [] }, labels), /does not show "Proporção"/);
+});
+
+test('a setting that the server does not know is an error that names it', () => {
+  const popup = { ...omni, groups: [...omni.groups, group('Som', '*Ligado Desligado')] };
+  assert.throws(() => settingsOf(popup, labels), /"Som" \(Ligado, Desligado\).*src\/labels\.ts/);
+});
+
+test('a name fits also without its emoji, spaces, hyphen or capitals, and never another model', () => {
+  for (const name of ['🍌 Nano Banana 3', 'Nano Banana 3', 'nano banana 3', 'NANO-BANANA-3']) assert.ok(fits('🍌 Nano Banana 3', name), name);
+  for (const name of ['Veo 3.1 - Lite', 'Veo 3.1 Lite', 'veo 3.1 lite']) assert.ok(fits('Veo 3.1 - Lite', name), name);
+  for (const name of ['Nano Banana', 'Nano Banana 2', 'Banana 3', 'Nano Banana 33', '', '🍌']) assert.ok(!fits('🍌 Nano Banana 3', name), name);
+  assert.ok(!fits('Veo 3.1 - Lite', 'Veo 31 Lite'));
+  assert.ok(!fits('Veo 3.1 - Lite [Lower Priority]', 'Veo 3.1 - Lite'));
+  assert.ok(fits('720p', '720P') && fits('9:16', '9:16') && fits(8, 8));
+  assert.ok(!fits('9:16', '91:6') && !fits('1:1', '11') && !fits(8, 4) && !fits(null, 8) && !fits(null, ''));
+});
+
+test('finds an option as Flow writes it in each language', () => {
+  const type = 'video';
+  assert.ok(isOption('8s', 'length', 8, labels) && isOption('8 Sec', 'length', 8, english) && isOption('8s', 'length', 8, english));
+  assert.ok(!isOption('18 Sec', 'length', 8, english) && !isOption('8 Sec', 'length', 18, english) && !isOption('8', 'length', 8, english));
+  assert.ok(isOption('x2', 'count', 2, english) && !isOption('x2', 'count', 3, english) && !isOption('2', 'count', 2, english));
+  assert.ok(isOption('Vídeo', 'type', type, labels) && isOption('Video', 'type', type, english) && !isOption('Image', 'type', type, english));
+  assert.ok(isOption('Veo 3.1 - Lite', 'model', 'veo 3.1 lite', english) && isOption('9:16', 'ratio', '9:16', english));
+});
+
+// Cut from Flow's own price list. A use is [key, , , , prices by plan, , , needs of a video, needs of an image, ..., seconds, ..., resolution]
+const use = (prices: unknown, { video = null as unknown, image = null as unknown, length = null as number | null, resolution = null as unknown } = {}) =>
+  Object.assign(Array(24).fill(null), { 0: 'key', 4: prices, 7: video, 8: image, 16: length, 23: resolution });
+const all = (credits: number) => [1, 2, 3].map((plan) => [plan, [[null, credits]]]);
+const onlyText = [[[[1]]]];
+const models = [[null, null, null, [], [
+  ['Omni 1.2 Flash', [
+    use(all(24), { video: onlyText, length: 8, resolution: [[1]] }),
+    use(all(10), { video: onlyText, length: 8, resolution: [[3, 4]] }),
+    use(all(12), { video: onlyText, length: 4, resolution: [[1]] }),
+    use(all(99), { video: [[[[1, 5]]]], length: 8, resolution: [[1]] }),
+  ]],
+  ['Veo 3.1 - Lite', [
+    use([[1, [[null, 10]]], [2, [[null, 10]]], [3, [[null, 5]]]], { video: onlyText, length: 8, resolution: [[1]] }),
+    use([[1, [null, []]], [2, [null, []]], [3, [[null, 5]]]], { video: onlyText, length: 4, resolution: [[1]] }),
+  ]],
+], [['🍌 Nano Banana 3', [use(all(0), { image: [[[[1]], [[1, 4]]]] })]]]]];
+
+test("finds the total of these settings in Flow's price list", () => {
+  assert.deepEqual(totalsOf({ models, plan: 2 }, omniSettings), [48]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, resolution: '360p', count: 1 }), [10]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, length: 4 }), [24]);
+  assert.deepEqual(totalsOf({ models, plan: 3 }, { ...omniSettings, model: 'Veo 3.1 - Lite' }), [10]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, model: 'Veo 3.1 - Lite', length: 4 }), []);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, settingsOf(image, labels)), [0]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, model: 'Omni 2' }), []);
+  assert.throws(() => totalsOf({ models: [[]], plan: 2 }, omniSettings), /price list.*src\/quote\.ts/);
+});
+
+test('a total counts only when it is the one of the settings on the page', () => {
+  const total = (quote: string | null) => checkedTotal(quote, [48], labels);
+  assert.equal(total('A geração vai usar 48 créditos'), 48);
+  assert.equal(checkedTotal('A geração vai usar 1 crédito', [1], labels), 1);
+  assert.equal(checkedTotal('A geração vai usar 0 créditos', [0], labels), 0);
+  assert.equal(checkedTotal('A geração vai usar 1200 créditos', [1200], labels), 1200);
+  assert.throws(() => total('A geração vai usar 24 créditos'), /shows 24 credits.*price list.*48.*before.*src\/quote\.ts/);
+  for (const quote of [null, '', 'A geração vai usar créditos', 'A geração vai usar 48,5 créditos', '48', 'A geração vai usar 48 créditos ou mais'])
+    assert.throws(() => total(quote), /shows no quote that the server can read/, String(quote));
+  assert.throws(() => checkedTotal('A geração vai usar 48 créditos', [], labels), /has no price.*src\/quote\.ts/);
+});
+
+test('while the server quotes, only a GET leaves the page', async () => {
+  const fate = async (method: string) => {
+    let done = '';
+    const end = (what: string) => async () => void (done += what);
+    await onlyGet({ request: () => ({ method: () => method }), continue: end('sent'), abort: end('stopped') } as never);
+    return done;
+  };
+  assert.equal(await fate('GET'), 'sent');
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']) assert.equal(await fate(method), 'stopped', method);
+  const gone = async () => { throw new Error('the browser closed'); };
+  await onlyGet({ request: () => ({ method: () => 'GET' }), continue: gone, abort: gone } as never);
+});
+
+/** Runs a function as the page does: from its text, with only what the page has. */
+const inPage = (scope: Record<string, unknown>) => ({
+  evaluate: async (work: Function, args: unknown) => new Function(...Object.keys(scope), `return ${work}`)(...Object.values(scope))(args),
+});
+
+test('while the server quotes, Flow saves everything but the composer, and the page loads again if the server is gone', async () => {
+  const saved: Record<string, string> = {};
+  class Storage {
+    setItem(name: string, value: string) { saved[name] = value; }
+  }
+  const timers: { run: () => void; after: number }[] = [];
+  let loads = 0;
+  const scope = { Storage, setTimeout: (run: () => void, after: number) => timers.push({ run, after }), location: { reload: () => loads++ } };
+  await keepUnsaved(inPage(scope) as never);
+  const storage = new Storage();
+  for (const name of ['flow-prompt-box-settings', 'flow-prompt-box-image-model-reset-counters', 'flow-tile-grid-size']) storage.setItem(name, 'x');
+  assert.deepEqual(saved, { 'flow-tile-grid-size': 'x' });
+  assert.equal(loads, 0);
+  const [{ run, after }, ...more] = timers;
+  assert.ok(after > 40_000 && !more.length, 'not while a turn can still last');
+  run();
+  assert.equal(loads, 1);
+});
+
+test('a quote counts only with every setting that was asked for', async () => {
+  const page = { evaluate: async () => omni, isClosed: () => true } as never; // closed: it does not try again
+  const prices = { models, plan: 2 };
+  assert.deepEqual(await readQuote(page, labels, { type: 'video', model: 'omni 1.2 flash', length: 8, count: 2 }, prices), { total_credits: 48, ...omniSettings });
+  for (const wanted of [{ count: 1 }, { length: 4 }, { ratio: '16:9' }, { model: 'Veo 3.1 - Lite' }, { resolution: '360p' }, { type: 'image' as const }])
+    await assert.rejects(readQuote(page, labels, wanted, prices), /Flow does not take the/, JSON.stringify(wanted));
+});
+
+test("takes the plan from Flow's answer about the account, and 0 or none for the smallest one", async () => {
+  const planIn = async (account: unknown[]) => {
+    const answers: Record<string, unknown> = { HTrJv: models, nzlxg: account };
+    const projectRequest = { url: 'https://flow/x?rpcids=Zzl0ze', headers: [], body: 'f.req=old' };
+    const fetch = async (url: string) => {
+      const asked = url.split('=')[1];
+      return { status: 200, text: async () => `\n${JSON.stringify([['wrb.fr', asked, JSON.stringify(answers[asked])]])}\n` };
+    };
+    return (await readPrices(inPage({ window: { projectRequest }, fetch }) as never)).plan;
+  };
+  assert.equal(await planIn([9, 8, 7, 3, 6]), 3);
+  assert.equal(await planIn([9, 8, 7, 0, 6]), 1);
+  assert.equal(await planIn([9]), 1);
+});
+
+test('a video with a first frame has its own price in the list', () => {
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, true), [99]);
+});
+
+test('finds a picture by its place among those with the same title, and takes nothing else for a first frame', () => {
+  const item = (media_id: string, title: string, type = 'image', state = 'success') => ({ media_id, title, type, state });
+  const items = [item('a', 'cup'), item('b', 'cup', 'video'), item('c', 'cup', 'image', 'failed'), item('d', 'cup'), item('e', 'a  pot ')];
+  assert.deepEqual(pictureFor(items, 'd', { type: 'video' }), { title: 'cup', place: 1 });
+  assert.deepEqual(pictureFor(items, 'e', { type: 'video' }), { title: 'a pot', place: 0 });
+  for (const id of ['b', 'c', 'x']) assert.throws(() => pictureFor(items, id, { type: 'video' }), /no finished picture/);
+  assert.throws(() => pictureFor(items, 'a', { type: 'image' }), /Only a video/);
+});

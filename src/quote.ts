@@ -1,0 +1,495 @@
+// Sets Flow's composer and reads its quote: what a generation would cost. Nothing in here starts one.
+// The composer is at the bottom of a project page. Its settings button shows a summary and opens a popup with all
+// settings and the quote. Flow works the quote out in the page, in the same step that draws the settings.
+import type { Locator, Page, Route } from 'playwright-core';
+import { ask, itemsOf, keepAnswers, readProject } from './assets.ts';
+import { sleep } from './browser.ts';
+import type { FlowConfig } from './config.ts';
+import { shown, type Labels } from './labels.ts';
+import { inFlowTab, type FlowTab } from './tab.ts';
+
+/** What the composer is set to. A resolution or length is null when Flow has none for this type and model. */
+export type Settings = {
+  type: 'image' | 'video';
+  model: string;
+  ratio: string;
+  resolution: string | null;
+  length: number | null;
+  count: number;
+};
+type Name = keyof Settings;
+type Wanted = { [name in Name]?: NonNullable<Settings[name]> };
+
+const THIS_FILE = 'src/quote.ts';
+
+/**
+ * Flow keeps the composer's settings in this entry of the browser's local storage: one for all projects, and nothing on
+ * its server. It writes the entry when a person changes a setting, and reads it only while a page loads.
+ */
+const SAVED = 'flow-prompt-box-settings';
+/** Next to it are Flow's notes of the settings that it has reset itself, such as a model that is gone. */
+const ALL_SAVED = 'flow-prompt-box-';
+
+/** `start_frame` is the media id of a picture in the project, with which a video begins. */
+export const flowQuote = (cfg: FlowConfig, { project, start_frame, ...wanted }: { project: string; start_frame?: string } & Wanted) =>
+  withComposer(cfg, project, wanted, start_frame);
+
+/** The quote for the settings that the composer shows, with Flow's price list that it was checked against. */
+export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices };
+
+/**
+ * Sets the composer, quotes it, does `work` with it, and leaves it as it was: meanwhile Flow can't save the settings, and
+ * afterwards the page loads again with the earlier ones. So they are safe also when the browser or this server ends
+ * halfway. Until `work` lets them, no request can leave that changes something. Answers with the quote and what `work` gives.
+ */
+export async function withComposer<T extends object>(
+  cfg: FlowConfig,
+  project: string,
+  wanted: Wanted,
+  startFrame?: string,
+  work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
+  prepare?: (page: Page) => Promise<unknown>,
+) {
+  const path = `/project/${project}`;
+  let before: Settings | undefined;
+  let isBack = true;
+  let refused: Error | undefined;
+  try {
+    return await inFlowTab(
+      cfg,
+      path,
+      async (tab) => {
+        const { account, page, labels, load, screenshot } = tab;
+        const content = await readProject(page, project);
+        const picture = startFrame === undefined ? null : pictureFor(itemsOf(content), startFrame, wanted);
+        await waitForPlan(page);
+        const prices = await readPrices(page);
+        // Flow's page asks for a generation with a POST, as for all else that changes something. None can leave now
+        await page.route('**/*', onlyGet);
+        before = await openComposer(page, labels);
+        const saved = await readSaved(page);
+        isBack = false;
+        await keepUnsaved(page);
+        const quote = await setComposer(page, labels, wanted)
+          .then(() => picture && attach(page, labels, picture))
+          .then(() => readQuote(page, labels, wanted, prices, picture !== null))
+          .then(async (quote) => ({ ...quote, ...(startFrame && { start_frame: startFrame }), ...(await work?.(tab, { quote, prices })) }))
+          .catch(async (err) => {
+            if (page.isClosed()) throw err; // then the error says why it closed
+            await screenshot(); // before the page loads again
+            refused = err as Error;
+          });
+        isBack = await putBack({ page, labels, load }, path, before, saved);
+        if (!quote) throw refused;
+        return { account, project, ...quote, settings_restored: isBack, ...(!isBack && { settings_before: before }) };
+      },
+      (page) => Promise.all([keepAnswers(page, project), notePlan(page), prepare?.(page)]),
+    );
+  } catch (err) {
+    if (!before) throw err;
+    let { message } = err as Error;
+    // When the time runs out after that, the error is about the time, and the caller still has to know what was wrong
+    const [reason] = refused?.message.split('\n') ?? [];
+    if (reason && !message.includes(reason)) message = `${reason}\n${message}`;
+    throw new Error(
+      isBack
+        ? `${message}\nThe composer's settings are as they were.`
+        : `${message}\nThe server could not see that the composer has its earlier settings again: ${JSON.stringify(before)}. ` +
+          'Look at the composer. They are most likely there, as Flow was kept from saving any change.',
+    );
+  }
+}
+
+type Picture = { title: string; place: number };
+
+/** How to find a picture in Flow's picker, which shows titles and no ids: its title, and its place among those with the same one. */
+export function pictureFor(items: ReturnType<typeof itemsOf>, id: string, { type }: Wanted): Picture {
+  if (type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
+  const pictures = items.filter((item) => item.type === 'image' && item.state === 'success');
+  const picture = pictures.find(({ media_id }) => media_id === id);
+  if (!picture) throw new Error(`The project has no finished picture with the media id ${JSON.stringify(id)}. flow_assets lists them, and flow_upload adds one`);
+  const title = asShown(picture.title);
+  return { title, place: pictures.filter((other) => asShown(other.title) === title).indexOf(picture) };
+}
+
+/** A title as a page shows it, with one space for several. */
+const asShown = (title: string) => title.replace(/\s+/g, ' ').trim();
+
+/**
+ * Puts the picture in the composer as the first frame, and opens the popup again. The page was loaded just before, so no
+ * other picture is there. That it is the right one shows only in the request, where `claim` in src/generate.ts checks it.
+ */
+async function attach(page: Page, labels: Labels, { title, place }: Picture): Promise<void> {
+  const frames = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: /^\s*crop_free\s*$/ }) });
+  await (await shown(frames, 'the choice of frames for a video', THIS_FILE)).click({ timeout: 10_000 });
+  await page.keyboard.press('Escape'); // closes the popup
+  const bar = page.locator('flow-prompt-box flow-ingredient-bar');
+  await (await shown(bar.locator('button').first(), 'the place for the first frame', THIS_FILE)).click({ timeout: 10_000 });
+  const picker = page.locator('flow-add-menu-popover-content');
+  await (await shown(picker.locator('input[type=text]'), 'the search for a picture', THIS_FILE)).fill(title, { timeout: 10_000 });
+  const options = picker.locator('[role=option]');
+  await until(page, async () => {
+    const titles = (await options.allInnerTexts()).map(asShown);
+    const same = titles.flatMap((text, i) => (text === title ? [i] : []));
+    if (same[place] === undefined) throw new Error(`Flow's list of pictures does not show ${JSON.stringify(title)}`);
+    const option = options.nth(same[place]);
+    // The first click selects a picture, and a click on the selected one attaches it. Flow selects the first by itself
+    if ((await option.getAttribute('aria-selected', { timeout: 2_000 })) !== 'true') {
+      await option.click({ timeout: 2_000 });
+      throw new Error(`Flow's list of pictures does not select ${JSON.stringify(title)}`);
+    }
+    await option.click({ timeout: 2_000 });
+  });
+  await shown(bar.locator('flow-image-ingredient-chip'), 'the picture in the composer', THIS_FILE);
+  await openComposer(page, labels);
+}
+
+export const onlyGet = (route: Route) =>
+  // An error thrown in here would end the server, such as when the browser closes at this moment
+  (route.request().method() === 'GET' ? route.continue() : route.abort()).catch(() => {});
+
+const readSaved = (page: Page) => page.evaluate((key) => localStorage.getItem(key), SAVED);
+
+/**
+ * Until the page loads again, Flow's changes of the settings stay in the page. If this server ends before that, the page
+ * loads again by itself, or a person would generate with the settings of the quote. By then the turn is over (40 s).
+ */
+export const keepUnsaved = (page: Page) =>
+  page.evaluate((names) => {
+    const { setItem } = Storage.prototype;
+    Storage.prototype.setItem = function (name, value) {
+      if (!name.startsWith(names)) setItem.call(this, name, value);
+    };
+    setTimeout(() => location.reload(), 45_000);
+  }, ALL_SAVED);
+
+/** Loads the page again and compares the settings with the earlier ones. True when they are the same. */
+async function putBack({ page, labels, load }: Pick<FlowTab, 'page' | 'labels' | 'load'>, path: string, before: Settings, saved: string | null): Promise<boolean> {
+  try {
+    await page.unroute('**/*', onlyGet);
+    await load(path);
+    await page.getByRole('button', { name: labels.composer.settings, exact: true }).waitFor({ timeout: 20_000 }); // as for the first load
+    await openComposer(page, labels);
+    await until(page, async () => {
+      const now = (await readComposer(page, labels)).settings;
+      if (JSON.stringify(now) !== JSON.stringify(before)) throw new Error('the settings are not the earlier ones');
+    });
+    await page.keyboard.press('Escape'); // closes the popup
+    return (await readSaved(page)) === saved;
+  } catch {
+    return false;
+  }
+}
+
+/** What the popup shows, read in one step, so the quote and the settings belong together. */
+export type Popup = {
+  /** The text of the button that opens the popup: "🍌 Nano Banana 3 x2", or "Vídeo · 720p · 8s x2" without a model. */
+  summary: string;
+  groups: { name: string; options: { text: string; isOn: boolean; isOff: boolean }[] }[];
+  /** The names of the buttons. The ratio of an image is one, with the ratio in its name. */
+  buttons: string[];
+  model: string | null;
+  /** Only when Flow shows the length as a slider. */
+  length: string | null;
+  quote: string | null;
+};
+
+const POPUP = 'flow-prompt-box-settings';
+const SLIDER = 'flow-duration-slider';
+
+/** Opens the composer's popup, and returns what it is set to. */
+export async function openComposer(page: Page, labels: Labels): Promise<Settings> {
+  const { settings } = labels.composer;
+  const button = page.getByRole('button', { name: settings, exact: true });
+  await (await shown(button, `the button "${settings}"`)).click({ timeout: 10_000 });
+  await shown(page.locator(POPUP), 'the popup of the composer', THIS_FILE);
+  return until(page, async () => (await readComposer(page, labels)).settings);
+}
+
+async function readComposer(page: Page, labels: Labels): Promise<{ popup: Popup; settings: Settings }> {
+  const { settings, model } = labels.composer;
+  const popup = await page.evaluate(
+    ([box, slider, settings, model]) => {
+      const text = (element?: Element | null) => {
+        const copy = element?.cloneNode(true) as Element | undefined;
+        copy?.querySelectorAll('mat-icon').forEach((icon) => icon.remove()); // the name of an icon is a text too
+        return copy?.textContent?.replace(/\s+/g, ' ').trim() ?? null;
+      };
+      const popup = document.querySelector(box);
+      const all = (selector: string, within = popup) => [...(within?.querySelectorAll<HTMLButtonElement>(selector) ?? [])];
+      return {
+        summary: text(document.querySelector(`button[aria-label="${settings}"]`)) ?? '',
+        groups: all('flow-toggles').map((group) => ({
+          name: group.ariaLabel ?? '',
+          options: all('[role=radio]', group).map((option) => ({
+            text: text(option) ?? '',
+            isOn: option.ariaChecked === 'true',
+            isOff: option.disabled,
+          })),
+        })),
+        buttons: all('button[aria-label]').map((button) => button.ariaLabel!),
+        model: text(popup?.querySelector(`button[aria-label="${model}"]`)),
+        length: text(popup?.querySelector(`${slider} .duration-slider-value`)),
+        quote: text(popup?.querySelector('flow-credit-cost-label')),
+      };
+    },
+    [POPUP, SLIDER, settings, model] as const,
+  );
+  return { popup, settings: settingsOf(popup, labels) };
+}
+
+/** The names of the groups of toggles that this type can have. A model without a choice of something has no group for it. */
+const groupNames = ({ composer }: Labels, type: Settings['type']): Partial<Record<Name, string>> => ({
+  type: composer.type,
+  ratio: composer.ratio,
+  resolution: type === 'image' ? composer.imageResolution : composer.videoResolution,
+  length: composer.length,
+  count: composer.count,
+});
+
+/** The settings as the popup highlights them. What it doesn't show in a known way is an error. */
+export function settingsOf(popup: Popup, labels: Labels): Settings {
+  const { composer } = labels;
+  const missing = (name: string) => new Error(`Flow's composer does not show "${name}". If Flow changed its name, correct it in src/labels.ts`);
+  const unreadable = (name: string, text: string) => new Error(`Flow shows "${text}" for "${name}", which the server does not know. Correct it in src/labels.ts`);
+  const known = [...Object.values(groupNames(labels, 'image')), composer.videoResolution, ...composer.untouched];
+  const unknown = popup.groups.find(({ name }) => !known.includes(name));
+  if (unknown)
+    throw new Error(
+      `Flow's composer has a setting that the server does not know: "${unknown.name}" (${unknown.options.map(({ text }) => text).join(', ')}). ` +
+        'Add it to src/labels.ts',
+    );
+  const highlighted = (name: string): string | undefined => {
+    const group = popup.groups.find((group) => group.name === name);
+    if (!group) return;
+    const on = group.options.filter(({ isOn }) => isOn);
+    if (on.length !== 1) throw new Error(`Flow highlights no single option of "${name}"`);
+    return on[0].text;
+  };
+  const number = (name: string, text: string, pattern: RegExp) => {
+    const [, digits] = text.match(pattern) ?? [];
+    if (!digits) throw unreadable(name, text);
+    return Number(digits);
+  };
+  const must = (text: string | null | undefined, name: string): string => {
+    if (!text) throw missing(name);
+    return text;
+  };
+
+  const kind = must(highlighted(composer.type), composer.type);
+  const type = kind === composer.image ? 'image' : kind === composer.video ? 'video' : null;
+  if (!type) throw unreadable(composer.type, kind);
+  const names = groupNames(labels, type);
+  const menu = popup.buttons.find((name) => name.startsWith(`${composer.ratio}: `))?.slice(composer.ratio.length + 2);
+  const settings = {
+    type,
+    model: must(popup.model, composer.model),
+    ratio: must(highlighted(names.ratio!) ?? menu, names.ratio!),
+    resolution: highlighted(names.resolution!) ?? null,
+    length: null,
+    count: number(names.count!, must(highlighted(names.count!), names.count!), /^x(\d+)$/),
+  } satisfies Settings;
+  if (type === 'image') return settings;
+  // A model without a choice has no control for it. Then the button that opens the popup says what it is
+  const [, resolution, seconds] = popup.summary.match(composer.videoSummary) ?? [];
+  const length = highlighted(names.length!) ?? popup.length ?? seconds;
+  if (!length || !(settings.resolution ?? resolution)) throw unreadable(composer.settings, popup.summary);
+  return { ...settings, resolution: settings.resolution ?? resolution, length: number(names.length!, length, composer.seconds) };
+}
+
+/** Whether Flow's text for a setting is the one that was asked for. Letters, digits, "." and ":" count, not their case. */
+export function fits(shown: string | number | null, wanted: string | number): boolean {
+  const bare = (text: string | number) => String(text).toLowerCase().replace(/[^\p{L}\d.:]/gu, '');
+  return shown !== null && bare(shown) === bare(wanted);
+}
+
+/** Whether this option of a setting is the one that was asked for. Flow writes a count as x2, and a length as 8s or 8 Sec. */
+export function isOption(text: string, name: Name, wanted: string | number, { composer }: Labels): boolean {
+  if (name === 'type') return fits(text, composer[wanted as Settings['type']]);
+  if (name === 'count') return fits(text, `x${wanted}`);
+  return fits(name === 'length' ? (text.match(composer.seconds)?.[1] ?? null) : text, wanted);
+}
+
+/** The ratio comes before the model, as it limits the models that Flow offers, and the model limits what comes after it. */
+const ORDER: Name[] = ['type', 'ratio', 'model', 'resolution', 'length', 'count'];
+
+/** Sets the open composer. What isn't asked for stays as it is, unless Flow changes it along with something else. */
+export async function setComposer(page: Page, labels: Labels, wanted: Wanted): Promise<void> {
+  for (const name of ORDER) {
+    const value = wanted[name];
+    if (value === undefined) continue;
+    const { popup, settings } = await readComposer(page, labels);
+    if (fits(settings[name], value)) continue;
+    await choose(page, labels, name, value, popup, settings);
+    await until(page, async () => requireSettings((await readComposer(page, labels)).settings, { [name]: value }));
+  }
+}
+
+function requireSettings(settings: Settings, wanted: Wanted): void {
+  for (const name of ORDER)
+    if (wanted[name] !== undefined && !fits(settings[name], wanted[name]))
+      throw new Error(`Flow does not take the ${name} ${wanted[name]}: its composer shows ${settings[name] ?? 'none'}`);
+}
+
+/** Clicks one option of one setting. When Flow doesn't offer it, the error lists what it offers. */
+async function choose(page: Page, labels: Labels, name: Name, value: string | number, popup: Popup, settings: Settings) {
+  const { composer } = labels;
+  const box = page.locator(POPUP);
+  const isWanted = (text: string) => isOption(text, name, value, labels);
+  const find = (options: { text: string; isOff: boolean }[]): number => {
+    const i = options.findIndex(({ text, isOff }) => !isOff && isWanted(text));
+    if (i >= 0) return i;
+    const type = settings.type === 'image' ? 'an image' : 'a video';
+    const what = name === 'model' ? `${type} with the ratio ${settings.ratio}` : name === 'ratio' ? type : settings.model;
+    const offered = options.filter(({ isOff }) => !isOff).map(({ text }) => text);
+    throw new Error(`Flow does not offer the ${name} ${value} for ${what}. It offers: ${offered.join(', ')}`);
+  };
+  const pickFromMenu = async (button: Locator) => {
+    await button.click({ timeout: 10_000 });
+    const menu = page.locator('.mat-mdc-menu-panel');
+    const items = menu.locator('[role^=menuitem]');
+    await shown(items.first(), `the menu of the ${name}s`, THIS_FILE);
+    const options = await items.evaluateAll((items) =>
+      items.map((item) => ({
+        text: item.querySelector('.label')?.textContent?.trim() ?? '',
+        isOff: (item as HTMLButtonElement).disabled || item.ariaDisabled === 'true',
+      })),
+    );
+    await items.nth(find(options)).click({ timeout: 10_000 });
+    await menu.waitFor({ state: 'detached', timeout: 10_000 });
+  };
+
+  const group = popup.groups.find((group) => group.name === groupNames(labels, settings.type)[name]);
+  if (group) {
+    const option = box.locator(`flow-toggles[aria-label="${group.name}"] [role=radio]`).nth(find(group.options));
+    return option.click({ timeout: 10_000 });
+  }
+  if (name === 'model') return pickFromMenu(box.getByRole('button', { name: composer.model, exact: true }));
+  if (name === 'ratio') return pickFromMenu(box.getByRole('button', { name: `${composer.ratio}: ${settings.ratio}`, exact: true }));
+  if (name === 'length' && popup.length) {
+    // The value of the slider is a place in Flow's list of lengths. Only the text next to it says which length that is
+    const slider = box.locator(`${SLIDER} input[type=range]`);
+    const last = Number(await slider.getAttribute('max', { timeout: 10_000 }));
+    const options = [];
+    let at = await slider.inputValue({ timeout: 10_000 });
+    let text = popup.length;
+    for (let i = 0; i <= last; i++) {
+      await slider.fill(String(i), { timeout: 10_000 });
+      if (at !== String(i))
+        text = await until(page, async () => {
+          const next = await box.locator(`${SLIDER} .duration-slider-value`).innerText({ timeout: 10_000 });
+          if (next === text) throw new Error(`Flow's slider moves, but its length stays ${text}`);
+          return next;
+        });
+      at = String(i);
+      if (text !== null && isWanted(text)) return;
+      options.push({ text, isOff: false });
+    }
+    find(options);
+  }
+  throw new Error(
+    settings.type === 'image' && name === 'length'
+      ? 'An image has no length. Leave length out'
+      : `Flow has no choice of ${name} for ${settings.model}${settings[name] ? `: it is always ${settings[name]}${name === 'length' ? 's' : ''}` : `. Leave ${name} out`}`,
+  );
+}
+
+/** Flow's price list, and the number of the plan that this account has. */
+export type Prices = { models: any; plan: number };
+
+const PLAN = 'nzlxg';
+
+/** All credits of the account, the bought ones too. Flow works this out when it is asked. Call it after `readProject`. */
+export async function readCredits(page: Page): Promise<number> {
+  const [credits] = (await ask(page, PLAN, [])) as [unknown];
+  if (typeof credits !== 'number') throw new Error(`Flow sends the balance in a new way. Correct readCredits in ${THIS_FILE}`);
+  return credits;
+}
+
+/** Notes in the page that Flow's page got its own answer about the plan. */
+const notePlan = (page: Page) =>
+  page.addInitScript((procedure) => {
+    const send = window.fetch;
+    window.fetch = async (...args) => {
+      const answer = await send(...args);
+      const note = () => ((window as any).knowsPlan = true);
+      if (answer.ok && String((args[0] as Request).url ?? args[0]).includes(procedure)) void answer.clone().text().then(note, () => {});
+      return answer;
+    };
+  }, PLAN);
+
+/** Until Flow's page knows the plan, it offers what the smallest one has, at the prices of that one. Call it before `ask`. */
+const waitForPlan = (page: Page) =>
+  until(page, async () => {
+    if (!(await page.evaluate(() => (window as any).knowsPlan)))
+      throw new Error(`Flow's page did not get the plan of the account. If this happens every time, correct PLAN in ${THIS_FILE}`);
+  });
+
+export async function readPrices(page: Page): Promise<Prices> {
+  const [models, account] = await Promise.all([ask(page, 'HTrJv', []), ask(page, PLAN, [])]);
+  return { models, plan: (account as any[])[3] || 1 }; // Flow takes 0 for the smallest plan too
+}
+
+const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k': 3, '360p': 4 }; // Flow's numbers for a video
+
+/**
+ * What Flow's own price list has for these settings and a prompt of text, with or without a picture to begin with: the total for all outputs, and the name of
+ * the model in the request that starts the generation. More than one when Flow lists several uses that fit, none when the
+ * plan doesn't have this.
+ */
+export function usesOf({ models, plan }: Prices, { type, model, resolution, length, count }: Settings, hasFrame = false): { id: string; total: number }[] {
+  const isVideo = type === 'video';
+  try {
+    const family = models[0][isVideo ? 4 : 5].find(([name]: [string]) => name === model);
+    const uses: any[] = family?.[1] ?? [];
+    return uses
+      .filter((use) => use[isVideo ? 7 : 8]?.[0]?.some(([needs]: [number[]]) => String(needs) === (hasFrame ? '1,5' : '1'))) // 1 is a text, 5 a first frame
+      .filter((use) => !isVideo || ((use[16] ?? 8) === length && use[23]?.[0]?.includes(RESOLUTIONS[resolution!.toLowerCase()])))
+      .map((use) => ({ id: use[0], credits: use[4].find(([id]: [number]) => id === plan)?.[1]?.[0]?.[1] }))
+      .filter(({ credits }) => typeof credits === 'number')
+      .map(({ id, credits }) => ({ id, total: credits * count }));
+  } catch {
+    throw new Error(`Flow sends its price list in a new way. Correct usesOf in ${THIS_FILE}`);
+  }
+}
+
+/** The totals only check the quote, and are never the answer. */
+export const totalsOf = (prices: Prices, settings: Settings, hasFrame = false): number[] => usesOf(prices, settings, hasFrame).map(({ total }) => total);
+
+/**
+ * Reads the quote, after it has read back every setting that was asked for. The total is the one that Flow shows, for all
+ * outputs together.
+ */
+export function readQuote(page: Page, labels: Labels, wanted: Wanted, prices: Prices, hasFrame = false) {
+  return until(page, async () => {
+    const { popup, settings } = await readComposer(page, labels);
+    requireSettings(settings, wanted);
+    return { total_credits: checkedTotal(popup.quote, totalsOf(prices, settings, hasFrame), labels), ...settings };
+  });
+}
+
+const CHECK = `If this happens every time, correct usesOf in ${THIS_FILE}`;
+
+/** The total in Flow's text. One that isn't in the price list for these settings can still belong to the settings before. */
+export function checkedTotal(quote: string | null, listed: number[], { composer, parseNumber }: Labels): number {
+  const digits = quote?.match(composer.quote)?.[1];
+  if (!digits) throw new Error(`Flow shows no quote that the server can read, but ${quote ? `"${quote}"` : 'nothing'}`);
+  const total = parseNumber(digits);
+  if (!listed.length) throw new Error(`Flow shows ${total} credits, but its price list has no price for these settings. ${CHECK}`);
+  if (!listed.includes(total))
+    throw new Error(
+      `Flow shows ${total} credits, but by its price list these settings cost ${listed.join(' or ')}. ` +
+        `The quote can still be the one of the settings before. ${CHECK}`,
+    );
+  return total;
+}
+
+/** Tries until it works, as Flow needs a moment to draw a change. Gives the last error after 10 s. */
+async function until<T>(page: Page, read: () => Promise<T>): Promise<T> {
+  for (const deadline = Date.now() + 10_000; ; await sleep(50))
+    try {
+      return await read();
+    } catch (err) {
+      if (page.isClosed() || Date.now() > deadline) throw err;
+    }
+}

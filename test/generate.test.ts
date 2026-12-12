@@ -1,0 +1,238 @@
+// The last check before a click can cost credits, what Flow answers, and the record of each key. The requests have the
+// form that Flow's page sent on 2026-12-12, with another token.
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test, type TestContext } from 'node:test';
+import { jobOf, outputsOf } from '../src/assets.ts';
+import { claim, flowGenerate, outcomeOf, watchGenerations } from '../src/generate.ts';
+import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
+import type { Call } from '../src/tab-lock.ts';
+
+const project = '123e4567-e89b-12d3-a456-426614174000';
+const id = '123E4567-E89B-42D3-A456-426614174004';
+const own = '123E4567-E89B-42D3-A456-426614174005';
+const prompt = 'First line\n"quoted" \\ é 🍌 ';
+const where = [null, 22, null, null, null, project, null, null, null, null, ['token', 1]];
+const image = (text: unknown = [[[prompt]]], model = 'BELUGA'): unknown[] => [null, null, null, 5195, 1, model, null, where, text, null, null, null, 'A', 'B', 3, null, null, 2];
+const video = (text: unknown = [null, null, [[[prompt]]]], model = 'veo_lite'): unknown[] => [text, model, 2, null, [null, null, null, null, 'A', 'B']];
+const body = (request: unknown[], procedure = 'Z9cAtf') => new URLSearchParams({ 'f.req': JSON.stringify([[[procedure, JSON.stringify(request), null, 'generic']]]), at: 'x:1' }).toString();
+const images = (...outputs: unknown[][]) => body([outputs, null, where, [own]]);
+const videos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'YhhmEf');
+const sent = (text: string) => JSON.parse(JSON.parse(new URLSearchParams(text).get('f.req')!)[0][0][1]);
+
+// Real, from 2026-12-12: the picture, and its crop
+const framed = (media: unknown = own, last: unknown = null): unknown[] => [[null, null, [[[prompt]]]], 'veo_i2v_lite', 1, null, [null, media, last, null, null, [null, null, 1, 1]], [null, null, null, null, 'A', 'B']];
+const framedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'eb1hJf');
+const aVideoLike = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'] };
+const aFramedVideo = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'], frame: own };
+
+const anImage = { id, type: 'image' as const, project, prompt, count: 1, models: ['BELUGA'] };
+const aVideo = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_lite'] };
+
+test('lets the generation out that was asked for, with our id and nothing else changed', () => {
+  assert.deepEqual(sent(claim(images(image()), anImage)), [[image()], null, where, [id]]);
+  assert.deepEqual(sent(claim(videos(video()), aVideo)), [[video()], where, [id, 2]]);
+  assert.deepEqual(sent(claim(images(image(), image()), { ...anImage, count: 2 }))[0].length, 2);
+  assert.equal(new URLSearchParams(claim(images(image()), anImage)).get('at'), 'x:1');
+  claim(images(image()), { ...anImage, ratio: 1, resolution: 2 });
+  claim(videos(video()), { ...aVideo, ratio: 2 });
+  assert.deepEqual(sent(claim(framedVideos(framed()), aFramedVideo)), [[framed()], where, [id, 2]]);
+});
+
+const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
+for (const [name, text, asked, problem] of [
+  ['another prompt', images(image([[['First line']]])), anImage, /another prompt/],
+  ['a prompt with something in it', images(image([[[prompt], ['@cup']]])), anImage, /another prompt/],
+  ['one of two with another prompt', images(image(), image([[['x']]])), { ...anImage, count: 2 }, /another prompt/],
+  ['more outputs', images(image(), image()), anImage, /2 outputs, not 1/],
+  ['fewer outputs', images(image()), { ...anImage, count: 2 }, /1 outputs, not 2/],
+  ['another model', images(image(undefined, 'GEM')), anImage, /the model GEM/],
+  ['a picture', images(attached(6)), anImage, /something attached/],
+  ['a picture at another place', images(attached(10)), anImage, /something attached/],
+  ['another project', images(image()), { ...anImage, project: own }, /another project/],
+  ['no id', body([[image()], null, where, ['x']]), anImage, /no id where it was/],
+  ['another ratio', images(image()), { ...anImage, ratio: 2 }, /another ratio/],
+  ['another resolution', images(image()), { ...anImage, resolution: 1 }, /another resolution/],
+  ['a video with another ratio', videos(video()), { ...aVideo, ratio: 1 }, /another ratio/],
+  ['two calls', new URLSearchParams({ 'f.req': '[[["a","[]"],["b","[]"]]]' }).toString(), anImage, /another form/],
+  ['no request', 'x=1', anImage, /another form/],
+  ['a video with a start frame', videos(video([['a-picture'], null, [[[prompt]]]])), aVideo, /another prompt/],
+  ['a video with something in another field', videos([...video().slice(0, 3), ['a-picture'], null]), aVideo, /something attached/],
+  ['another first frame', framedVideos(framed(id)), aFramedVideo, /the picture 123E4567-E89B-42D3-A456-426614174004.*not the one/],
+  ['no first frame', videos(video(undefined, 'veo_i2v_lite')), aFramedVideo, /the picture null/],
+  ['a last frame too', framedVideos(framed(own, id)), aFramedVideo, /a second picture/],
+  ['a first frame that nobody asked for', framedVideos(framed()), aVideoLike, /something attached/],
+  ['a video of another length', videos(video(undefined, 'omni_15s')), aVideo, /the model omni_15s/],
+  ['a video with more outputs', videos(video(), video()), aVideo, /2 outputs, not 1/],
+  ['a video in another project', videos(video()), { ...aVideo, project: own }, /another project/],
+] as const)
+  test(`stops a request with ${name}`, () => {
+    assert.throws(() => claim(text, asked), problem);
+  });
+
+/** Flow's page with the watcher in it. Gives what the page sends, and what really leaves. */
+const pageWith = (t: TestContext, armed?: object) => {
+  const left: string[] = [];
+  const page: any = { flowGeneration: armed && { ...anImage, procedure: 'Z9cAtf', state: 'ready', ...armed } };
+  page.fetch = async (...args: [Request]) => {
+    const request = new Request(...args);
+    left.push(`${new URL(request.url).search || new URL(request.url).pathname} ${request.method === 'POST' ? await request.text() : ''}`);
+    return new Response('the answer');
+  };
+  const before = { window: (globalThis as any).window, location: (globalThis as any).location };
+  Object.assign(globalThis, { window: page, location: { origin: 'https://flow.google.com' } });
+  t.after(() => Object.assign(globalThis, before));
+  watchGenerations(['nzlxg', 'WuwhI'], claim);
+  const send = (procedure: string, text = 'x=1') => page.fetch(`https://flow.google.com/_/data/batchexecute?rpcids=${procedure}`, { method: 'POST', body: text });
+  return { page, left, send, state: () => page.flowGeneration };
+};
+
+test('lets the armed generation out once, with our id, and takes its answer', async (t) => {
+  const { left, send, state } = pageWith(t, {});
+  const both = await Promise.allSettled([send('Z9cAtf', images(image())), send('Z9cAtf', images(image()))]);
+  assert.deepEqual(both.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
+  await new Promise((done) => setTimeout(done, 10));
+  assert.deepEqual([state().state, state().answer], ['answered', 'the answer']);
+  await assert.rejects(send('Z9cAtf', images(image())), /second generation/);
+  await assert.rejects(send('newName', images(image())), /newName/);
+  assert.equal(left.length, 1);
+  assert.match(left[0], new RegExp(id));
+  assert.equal(state().state, 'answered');
+});
+
+for (const [name, procedure, text, problem] of [
+  ['a generation under another name', 'newName', images(image()), /newName, which the server does not know/],
+  ["the agent's chat", 'DA4VGb', 'x=1', /DA4VGb/],
+  ['a generation together with a harmless request', 'nzlxg,YhhmEf', 'x=1', /nzlxg,YhhmEf/],
+  ['another prompt', 'Z9cAtf', images(image([[['x']]])), /another prompt/],
+] as const)
+  test(`stops ${name}, and then everything that could be one`, async (t) => {
+    const { left, send, state } = pageWith(t, {});
+    await assert.rejects(send(procedure, text), problem);
+    assert.equal(state().state, 'stopped');
+    assert.match(state().reason, problem);
+    await assert.rejects(send('Z9cAtf', images(image())));
+    assert.deepEqual(left, []);
+  });
+
+test('stops a POST to another address of Flow, and lets out what is harmless', async (t) => {
+  const { page, left, send, state } = pageWith(t, {});
+  await send('nzlxg');
+  await send('nzlxg,WuwhI');
+  await page.fetch('https://flow.google.com/about');
+  await page.fetch('https://example.com/log', { method: 'POST', body: 'x' });
+  assert.equal(left.length, 4);
+  assert.equal(state().state, 'ready');
+  await assert.rejects(page.fetch('https://flow.google.com/agent/stream', { method: 'POST', body: 'x' }), /agent\/stream/);
+  assert.equal(left.length, 4);
+});
+
+test('a person can use the page: without an armed generation everything leaves', async (t) => {
+  const { left, send } = pageWith(t);
+  await Promise.all([send('Z9cAtf', images(image([[['mine']]]))), send('newName')]);
+  assert.equal(left.length, 2);
+  assert.match(left[0], new RegExp(own)); // with the id of Flow's page
+});
+
+const answer = (line: unknown[]) => `)]}'\n\n965\n${JSON.stringify([line])}\n26\n[["e",4,null,null,1001]]\n`;
+test("takes the media ids from Flow's answer", () => {
+  const media = ['123e4567-e89b-12d3-a456-426614174002', '123e4567-e89b-12d3-a456-426614174003'];
+  const good = answer(['wrb.fr', 'Z9cAtf', JSON.stringify([media.map((id) => [id, project]), []])]);
+  assert.deepEqual(outcomeOf(good, 'Z9cAtf'), { state: 'submitted', media_ids: media });
+  // Real, from 2026-12-12: the balance, the items, and then the media
+  const forVideo = answer(['wrb.fr', 'YhhmEf', JSON.stringify([null, 500, [[own, null, null, ['Boat', [1], null, null, media[0], id]]], media.map((id) => [id, project, own])])]);
+  assert.deepEqual(outcomeOf(forVideo, 'YhhmEf'), { state: 'submitted', media_ids: media });
+});
+test("an error in Flow's answer is a refusal", () => {
+  assert.deepEqual(outcomeOf(answer(['wrb.fr', 'Z9cAtf', null, null, null, [3, null, [['PUBLIC_ERROR']]]]), 'Z9cAtf'), {
+    state: 'refused',
+    reason: 'Flow refused it: [3,null,[["PUBLIC_ERROR"]]]',
+  });
+});
+test('an error after which the generation can still run is no refusal', () => {
+  for (const code of [2, 4, 13, 14, undefined])
+    assert.equal(outcomeOf(answer(['wrb.fr', 'Z9cAtf', null, null, null, code ? [code] : null]), 'Z9cAtf').state, 'clicked', `${code}`);
+});
+for (const text of ['', '<html>502</html>', answer(['wrb.fr', 'Z9cAtf', '[[["no id"]]]']), answer(['wrb.fr', 'other', null]), `${answer(['wrb.fr', 'Z9cAtf', '[[]]'])}`.slice(0, 30)])
+  test(`${JSON.stringify(text.slice(0, 40))} settles nothing`, () => {
+    assert.deepEqual(outcomeOf(text, 'Z9cAtf'), { state: 'clicked' });
+  });
+
+test('finds the outputs of a click in the project by its id', () => {
+  const now = [Math.floor(Date.now() / 1000), 0];
+  const medium = (id: string, state: number) => [id, project, 'w', null, null, [[now[0]], null, null, null, null, null, null, null, [state]], [1]];
+  const item = (media: string, job?: string) => ['w', null, null, ['title', now, null, null, media, job]];
+  const data = [null, [item('a', id), item('b', own), item('c', id), item('d')], [medium('a', 3), medium('b', 3), medium('c', 2)]];
+  assert.deepEqual(outputsOf(data, { job: 'other', media_ids: ['d'] }), [{ media_id: 'd', state: null }]);
+  assert.deepEqual(outputsOf(data, { job: id }), [{ media_id: 'a', state: 'success' }, { media_id: 'c', state: 'pending' }]);
+  assert.deepEqual(outputsOf([], { job: id }), []);
+  assert.deepEqual(['b', 'd', 'x'].map((media) => jobOf(data, media)), [own, null, null]);
+});
+
+const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
+after(() => rmSync(home, { recursive: true }));
+const cfg = { generationsDir: join(home, 'generations') } as never;
+const generation: Generation = {
+  key: 'shot 1/../é',
+  job: id,
+  asked: { project, prompt, type: 'image', model: 'Nano Banana 3', ratio: '1:1', resolution: '2k', length: null, count: 1 },
+  account: 'one@example.com',
+  total_credits: 0,
+  credits_before: 845,
+  clicked_at: '2026-12-12T12:00:00.000Z',
+  state: 'clicked',
+};
+
+test('a key has one record, which only its owner can read', () => {
+  assert.equal(readGeneration(cfg, generation.key), null);
+  addGeneration(cfg, generation);
+  assert.throws(() => addGeneration(cfg, generation), /EEXIST/);
+  updateGeneration(cfg, { ...generation, state: 'submitted', media_ids: ['a'] });
+  assert.equal(readGeneration(cfg, generation.key)!.state, 'submitted');
+  const files = readdirSync(join(home, 'generations'));
+  assert.equal(files.length, 1);
+  assert.equal(statSync(join(home, 'generations', files[0])).mode & 0o777, 0o600);
+  dropGeneration(cfg, generation.key);
+  assert.equal(readGeneration(cfg, generation.key), null);
+});
+
+test('one of several outputs has cost its part of the price', () => {
+  const paid: Generation = { ...generation, asked: { ...generation.asked, count: 2 }, total_credits: 20, state: 'submitted', credits_after: 825 };
+  addGeneration(cfg, paid);
+  assert.equal(creditsForOne(cfg, id), 10);
+  updateGeneration(cfg, { ...paid, credits_after: 800 });
+  assert.equal(creditsForOne(cfg, id), 'unknown');
+  assert.equal(creditsForOne(cfg, own), null);
+  assert.equal(creditsForOne(cfg, null), null);
+  dropGeneration(cfg, generation.key);
+});
+
+test('a record that was cut off never leads to a click', () => {
+  addGeneration(cfg, generation);
+  writeFileSync(join(home, 'generations', readdirSync(join(home, 'generations'))[0]), '{"key":');
+  assert.throws(() => readGeneration(cfg, generation.key), /can't be read/);
+  dropGeneration(cfg, generation.key);
+});
+
+const { signal } = new AbortController();
+test('a key that was used for another generation is an error that says what differs', async () => {
+  addGeneration(cfg, generation);
+  const { resolution, length, ...asked } = generation.asked;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn: Call['turn'] = (work) => work(() => {});
+  await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'x', count: 2 }, { turn, signal }), /another generation: prompt was .*, count was 1\.[^]*with one@example\.com[^]*can have spent its price/);
+  await assert.rejects(flowGenerate(cfg, { ...again, start_frame: own }, { turn, signal }), /another generation: start_frame was undefined/);
+  dropGeneration(cfg, generation.key);
+});
+
+test('a used key is an error that names the earlier click, also when the tab never came free', async () => {
+  const { resolution, length, ...asked } = generation.asked;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn = () => Promise.reject(new Error('The Flow tab is in use'));
+  await assert.rejects(flowGenerate(cfg, again, { turn, signal }), { message: 'The Flow tab is in use' });
+  addGeneration(cfg, generation);
+  await assert.rejects(flowGenerate(cfg, again, { turn, signal }), /in use\nThe key "shot 1.*was clicked on[^]*can have spent its price/);
+  dropGeneration(cfg, generation.key);
+});
