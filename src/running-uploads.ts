@@ -3,7 +3,7 @@
 import { existsSync, statSync } from 'node:fs';
 import timers from 'node:timers/promises';
 import { fullPath, type FlowConfig } from './config.ts';
-import { holderOf, type Call } from './tab-lock.ts';
+import { holderFile, holderOf, type Call } from './tab-lock.ts';
 import { percent, sizeOf, typeOf, upload, type Progress } from './upload.ts';
 
 const ANSWER_SECONDS = 50; // MCP clients give up after 60 s
@@ -33,7 +33,7 @@ type Work = (progress: Progress, signal: AbortSignal) => Promise<object>;
 export function flowUpload(cfg: FlowConfig, { project, file, decision }: UploadArgs, { turn, signal }: Call) {
   const path = fullPath(file)!;
   const work: Work = (progress, stop) => upload(cfg, project, path, turn, progress, stop);
-  const tabHolder = () => (existsSync(cfg.lockFile) ? holderOf(cfg.lockFile) : '');
+  const tabHolder = () => (existsSync(holderFile(cfg.lockFile)) ? holderOf(cfg.lockFile) : '');
   return follow(project, path, decision, work, tabHolder, signal);
 }
 

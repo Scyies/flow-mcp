@@ -15,6 +15,7 @@ import { after, test } from 'node:test';
 import { ask } from '../src/assets.ts';
 import { defaultName, factsOf, fileName, measure, modelName, saveOriginal } from '../src/download.ts';
 
+const WINDOWS = process.platform === 'win32';
 const ID = '123e4567-e89b-12d3-a456-426614174000';
 const SECRET = 'Expires=1&KeyName=key&Signature=secret';
 const LINK = `https://flow-content.google/image/${ID}?${SECRET}`;
@@ -114,7 +115,7 @@ test('on a disk without hard links the file is saved all the same', async () => 
 
 test('a link that points nowhere is a name that exists', async () => {
   const folder = newFolder();
-  symlinkSync(join(folder, 'gone'), join(folder, 'x.jpg'));
+  symlinkSync(join(folder, 'gone'), join(folder, 'x.jpg'), 'junction'); // the type counts only on Windows, which needs no rights for it
   assert.match(await failure(good, { folder, name: 'x.jpg' }), /exists already/);
 });
 
@@ -157,9 +158,13 @@ test('a call that the client cancels stops, and leaves nothing', async () => {
 
 test('a folder that cannot be written to', async () => {
   const folder = newFolder();
-  chmodSync(folder, 0o500);
-  assert.match(await failure(good, { folder, name: 'x.jpg' }), /EACCES.*permission denied/);
-  chmodSync(folder, 0o700);
+  // Windows keeps who may write in a list of the folder's own, not in its mode
+  const icacls = (...args: string[]) => assert.equal(spawnSync(join(process.env.SystemRoot!, 'System32', 'icacls.exe'), [folder, ...args]).status, 0);
+  if (WINDOWS) icacls('/deny', `${process.env.USERNAME}:(OI)(CI)(W)`);
+  else chmodSync(folder, 0o500);
+  assert.match(await failure(good, { folder, name: 'x.jpg' }), WINDOWS ? /EPERM.*not permitted/ : /EACCES.*permission denied/);
+  if (WINDOWS) icacls('/remove:d', process.env.USERNAME!);
+  else chmodSync(folder, 0o700);
   writeFileSync(join(folder, 'file'), '');
   assert.match(await failure(good, { folder: join(folder, 'file', 'sub'), name: 'x.jpg' }), /ENOTDIR|EEXIST/);
 });
@@ -197,8 +202,18 @@ test('the ending of the default name follows the type of the file', () => {
 
 test('a given name is one file name, and never a path', () => {
   for (const name of ['shot 1.mp4', 'Ação 🎬.jpg', '..a', 'x'.repeat(255)]) assert.equal(fileName.parse(name), name);
-  for (const name of ['', '.', '..', '../x.mp4', 'a/b.mp4', '/etc/x', 'x/', 'a\0b', 'a\nb', 'x'.repeat(256), 'é'.repeat(128)])
+  // Just over the limit: 256 bytes on macOS, 256 UTF-16 units on Windows
+  const long = WINDOWS ? '🎬'.repeat(128) : 'é'.repeat(128);
+  for (const name of ['', '.', '..', '../x.mp4', 'a/b.mp4', '/etc/x', 'x/', 'a\0b', 'a\nb', 'x'.repeat(256), long])
     assert.equal(fileName.safeParse(name).success, false, JSON.stringify(name));
+});
+
+test('on Windows, a name is one that Windows keeps as it is', { skip: !WINDOWS && 'only Windows refuses these' }, () => {
+  assert.equal(fileName.parse('é'.repeat(255)), 'é'.repeat(255));
+  for (const name of ['con.mp4', 'NUL', 'Com1.jpg', 'lpt9', 'shot.', 'shot ', 'a\\b.mp4', 'c:x.mp4', 'a*.jpg', 'a?.jpg', 'a"b', 'a<b', 'a>b', 'a|b'])
+    assert.equal(fileName.safeParse(name).success, false, JSON.stringify(name));
+  for (const name of ['console.mp4', 'nul-1.jpg', 'com10.mp4', '.flow'])
+    assert.equal(fileName.parse(name), name);
 });
 
 // Flow's answer about one medium, as on 2026-12-12, with a made-up id, link and prompt

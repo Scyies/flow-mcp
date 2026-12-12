@@ -12,7 +12,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_project_create` | `name` | `account`, and the `id` and `name` of the new project. |
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
-| `flow_upload` | `project` and `file`, a picture or a video on this Mac, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
+| `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
 | `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video) and `start_frame` (for a video) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. |
 | `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
@@ -61,14 +61,16 @@ folder. They can show your account, and nothing deletes them.
 **Downloading.** `flow_download` saves the file that Flow keeps, in its original size, with no Save dialog. It is the same
 file as from Flow's own menu entry "Original size" ("Tamanho original"). It never makes a larger version.
 
-- `folder` is a full path, or one that starts with `~/`. A missing folder is made.
-- `name` is the whole file name, such as `shot-1.mp4`, and is used as you write it. Without it, the name is the title, cut to
+- `folder` is a full path, or one that starts with `~/`. A missing folder is made. On Windows a full path has a drive, such
+  as `C:\`, or is on a share, and `~\` works too.
+- `name` is the whole file name, such as `shot-1.mp4`, and is used as you write it. On Windows it can't have `\ : * ? " < > |`,
+  a dot or space at the end, or be a device name such as `CON` or `NUL.mp4`, and it has at most 255 characters (bytes on macOS). Without it, the name is the title, cut to
   120 bytes, and the media id: `Woman_on_a_train_<media id>.jpg`. So far Flow's images were all JPEG and its videos MP4.
 - A file that exists already is an error. With `overwrite: true` it is replaced, but only when the new one is complete.
 - Only what `flow_assets` lists as an image or a video with the state `success` can be downloaded. Older and upscaled
   versions can't.
 - The file gets its name when all of it has arrived and its size is the one that Flow gives. A download that fails leaves
-  no file, at most a folder that it made. One whose process is killed leaves a hidden `.flow-….part` file in the folder.
+  no file, at most a folder that it made. One whose process is killed leaves a `.flow-….part` file in the folder, which macOS hides.
 - `duration` is `null` for an image. `prompt` and `model` are `null` for an upload. For an image that was edited by marking
   parts of it, `prompt` is what was asked for each part. `model` is the name that Flow shows, such as `Veo 3.1 - Lite`, or Flow's own key when it shows none.
 - `width` and `height` are as a player shows a video. An image that is only marked as turned (EXIF) is not turned here.
@@ -104,7 +106,7 @@ With that it finds an item that an earlier call has uploaded, and doesn't make a
 was lost. Two files with the same name but another content get two items.
 
 - **Size.** Flow takes pictures up to 20 MB and videos up to 100 MB (2026-12-12). For a bigger file the error has Flow's own
-  words.
+  words. A video longer than 30 s opens Flow's dialog to cut it, so the upload stops with its text and uploads nothing.
 - **Time.** An upload has no time limit. One that takes longer than the 50 s of a call runs on, and the answer says how far
   it is. Call again with the same file to hear more, and for the result or the error. Flow doesn't say how much of a picture
   has arrived.
@@ -176,10 +178,12 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
   says who has the tab, such as "setup is waiting for the sign-in". `browser:status` first shows whether the
   browser runs, and waits only 5 seconds to read the account.
 - When a process ends or is killed, its turn ends with it. The turn is a lock on the file `tab.lock` in the home
-  folder. Don't delete that file while something runs. Another home has its own tab and its own lock.
+  folder. Don't delete that file while something runs. Another home has its own tab and its own lock. On Windows nobody
+  else can open a locked file, so the text about who has the tab is in `tab.holder` next to it.
 - When the client cancels a call that still waits, the call never runs. When it closes the connection, the same
   happens to every waiting call, and the server ends. A call that already has the tab finishes its work first (but `flow_generate` doesn't click any more),
-  but nobody gets its answer. Some clients kill the server 2 seconds after they close, which cuts that call short.
+  but nobody gets its answer. Some clients kill the server 2 seconds after they close, which cuts that call short. On
+  Windows there are no signals between processes: a client that doesn't close the connection ends the server at once.
 - A call that has had the tab for 40 seconds fails and closes the browser, so one that hangs doesn't block
   everything. The next call starts it again.
 - After one session calls `flow_stop`, the next call of another session starts the browser again.
@@ -191,7 +195,7 @@ MCP configuration.
 
 The tools work while the Mac's screen is locked and its display is off, with a window and without one. While the Mac itself
 sleeps nothing runs, and a call that sleep interrupts fails. So keep a locked Mac awake for longer work, for example with
-`caffeinate -i -s`.
+`caffeinate -i -s`. On Windows this was not tried with a locked screen or a display that is off.
 
 - The setting counts when the browser starts. One that is already open stays as it is, until `flow_stop`.
 - Setup always opens a window, because a person has to sign in there. If the browser runs without one, setup closes it

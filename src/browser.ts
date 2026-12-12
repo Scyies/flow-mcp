@@ -57,6 +57,7 @@ export function assertProfileVersion(cfg: FlowConfig): void {
  * so its command line has to name the profile too.
  */
 function profileBrowser(cfg: FlowConfig): { pid: string; ports: number[]; headless: boolean } | null {
+  if (WINDOWS) return windowsBrowser(cfg);
   let pid: string;
   try {
     pid = readlinkSync(join(cfg.browser.profileDir, 'SingletonLock')).split('-').at(-1)!;
@@ -70,12 +71,42 @@ function profileBrowser(cfg: FlowConfig): { pid: string; ports: number[]; headle
   return { pid, ports, headless: /\s--headless[=\s]/.test(command) };
 }
 
+const WINDOWS = process.platform === 'win32';
+const system32 = (...path: string[]) => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...path);
+
+/**
+ * The same on Windows. While Chrome runs, it keeps the file `lockfile` in the profile, and Windows deletes it when Chrome
+ * ends in any way, so only then is the list of processes worth its 0.3 s. The main process is the one whose command
+ * line names the profile and has no --type=, which each of its helpers has. A port that it listens on has no remote end.
+ */
+function windowsBrowser(cfg: FlowConfig): { pid: string; ports: number[]; headless: boolean } | null {
+  const { profileDir } = cfg.browser;
+  if (!existsSync(join(profileDir, 'lockfile'))) return null;
+  const list =
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' +
+    `Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' AND NOT CommandLine LIKE '%--type=%'" | ` +
+    'ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }';
+  const powershell = system32('WindowsPowerShell', 'v1.0', 'powershell.exe');
+  // Node puts quotes around a path with a space. Windows doesn't care about upper and lower case
+  const flag = `--user-data-dir=${profileDir}`.toLowerCase();
+  const names = (line: string) => [' ', '" '].some((end) => `${line.trimEnd()} `.toLowerCase().includes(flag + end));
+  const line = output(powershell, ['-NoProfile', '-NonInteractive', '-Command', list]).split(/\r?\n/).find(names);
+  if (!line) return null;
+  const [pid, command] = [line.slice(0, line.indexOf(' ')), line.slice(line.indexOf(' '))];
+  const sockets = output(system32('netstat.exe'), ['-ano']); // such as TCP 127.0.0.1:9333 0.0.0.0:0 LISTENING 1234
+  const ports = [...sockets.matchAll(/^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(\d+)\s*$/gm)]
+    .filter(([, , owner]) => owner === pid)
+    .map(([, port]) => Number(port));
+  return { pid, ports, headless: /\s--headless[=\s]/.test(`${command} `) };
+}
+
 /** Whether our browser runs without a window now. The setting only counts when the browser starts. */
 export const runsHeadless = (cfg: FlowConfig): boolean => profileBrowser(cfg)?.headless ?? false;
 
 function output(program: string, args: string[]): string {
-  const env = { LC_ALL: 'en_US.UTF-8' }; // without it, ps rewrites letters like é
-  const { stdout, error } = spawnSync(program, args, { env, encoding: 'utf8' });
+  const env = WINDOWS ? process.env : { LC_ALL: 'en_US.UTF-8' }; // without it, ps rewrites letters like é
+  // windowsHide: a server that a program without a console starts would flash a console window at each look
+  const { stdout, error } = spawnSync(program, args, { env, encoding: 'utf8', windowsHide: true });
   if (error) throw new Error(`Can't tell which browser runs: ${error.message}`);
   return stdout;
 }
@@ -90,10 +121,15 @@ const ask = (cfg: FlowConfig, path: string, method = 'GET'): Promise<unknown> =>
 
 /** What answers on the debug port: null when nothing listens there, {} when it isn't a browser. */
 async function whatAnswers(cfg: FlowConfig): Promise<{ Browser?: string; webSocketDebuggerUrl?: string } | null> {
-  try {
-    return (await ask(cfg, '/json/version')) ?? {};
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'ECONNREFUSED' ? null : {};
+  // Windows: for a moment after a browser was killed, its port resets each connection instead of refusing it
+  for (const deadline = Date.now() + 1_000; ; await sleep(100)) {
+    try {
+      return (await ask(cfg, '/json/version')) ?? {};
+    } catch (err) {
+      const { code } = err as NodeJS.ErrnoException;
+      if (WINDOWS && code === 'ECONNRESET' && Date.now() < deadline) continue;
+      return code === 'ECONNREFUSED' ? null : {};
+    }
   }
 }
 
@@ -216,8 +252,12 @@ async function closeThroughPort(cfg: FlowConfig): Promise<boolean> {
   });
 }
 
-/** Leaves the browser running. Doesn't wait for one that hangs. */
-export const disconnect = (browser: Browser) => Promise.race([browser.close(), sleep(2_000)]);
+/**
+ * Leaves the browser running. Doesn't wait for one that hangs. The time limit keeps nothing alive: a server whose
+ * client is gone ends at once, and on Windows a client's kill 2 s later is no signal that it could handle.
+ */
+export const disconnect = (browser: Browser) =>
+  Promise.race([browser.close(), new Promise((done) => setTimeout(done, 2_000).unref())]);
 
 /** Opens a tab when the browser has none, which macOS allows. Playwright can't connect without one. */
 async function ensureTab(cfg: FlowConfig): Promise<void> {

@@ -4,10 +4,16 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
+const WINDOWS = process.platform === 'win32';
+/** After ~, the start of a path in the home folder: ~/, and on Windows also ~\. */
+const HOME = WINDOWS ? /^~(?=[/\\]|$)/ : /^~(?=\/|$)/;
+/** Windows: with a drive, or on a network share. \folder alone would be on the drive that the process has now. */
+const isFull = (path: string) => isAbsolute(path) && (!WINDOWS || /^([a-z]:[/\\]|[/\\]{2})/i.test(path));
+
 /** A folder as a caller writes it: a full path, or one that starts with ~/. Null for any other. */
 export function fullPath(path: string): string | null {
-  const full = path.replace(/^~(?=\/|$)/, () => homedir());
-  return isAbsolute(full) ? resolve(full) : null;
+  const full = path.replace(HOME, () => homedir());
+  return isFull(full) ? resolve(full) : null;
 }
 
 const definitions = {
@@ -78,6 +84,7 @@ function realPath(path: string): string {
   try {
     return realpathSync.native(path);
   } catch {
+    if (dirname(path) === path) return path; // a drive or share that Windows doesn't have
     return join(realPath(dirname(path)), basename(path)); // setup has not made it yet
   }
 }

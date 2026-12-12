@@ -9,10 +9,17 @@ import type { FlowConfig } from './config.ts';
 /** MCP clients give up after 60 s. This leaves half of that for the work itself. */
 const WAIT_SECONDS = 30;
 
-// macOS: opening the file also locks it, or fails when it is locked. Node has no name for this flag. macOS unlocks
+// Opening the file also locks it, or fails when it is locked. Node has no name for this flag. The system unlocks
 // the file when its process ends in any way, so a killed process blocks nobody.
-const O_EXLOCK = 0x20;
-const LOCKED = constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | O_EXLOCK;
+// macOS: a lock on the file, which others can still read. Windows: libuv's own value, which opens the file without
+// sharing, so others can't even read it. There the holder's text is in a second file. (0x20 is another flag there.)
+const WINDOWS = process.platform === 'win32';
+const O_EXLOCK = WINDOWS ? 0x10000000 : 0x20;
+const LOCKED = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | O_EXLOCK;
+const TAKEN = WINDOWS ? 'EBUSY' : 'EAGAIN';
+
+/** The file that says who has the tab. */
+export const holderFile = (lockFile: string): string => (WINDOWS ? lockFile.replace(/(\.lock)?$/, '.holder') : lockFile);
 
 /** Changes what others read while they wait for the tab. Work that does so can take long, so nobody waits for its end. */
 type Say = (holder: string) => void;
@@ -40,13 +47,16 @@ export function withTab<T>(
   const before = lastInLine;
   const result = (async () => {
     const file = await lock(cfg.lockFile, before, options);
+    let textFile = file;
     // Always the same length, in one write, so a reader never sees a mix of two texts
-    const write = (text: string) => void writeSync(file, `${text}, process ${process.pid}`.padEnd(200), 0);
+    const write = (text: string) => void writeSync(textFile, `${text}, process ${process.pid}`.padEnd(200), 0);
     endsSoon = true;
     try {
+      if (WINDOWS) textFile = openSync(holderFile(cfg.lockFile), constants.O_RDWR | constants.O_CREAT, 0o600);
       write(holder);
       return await work((text) => ((endsSoon = false), write(text)));
     } finally {
+      if (textFile !== file) closeSync(textFile);
       closeSync(file);
       if (endsSoon) endedAt = Date.now();
       endsSoon = false;
@@ -72,13 +82,13 @@ async function lock(path: string, before: Promise<unknown>, { signal, seconds = 
 }
 
 /** Who has the tab, or had it last. */
-export const holderOf = (path: string): string => readFileSync(path, 'utf8').trim();
+export const holderOf = (path: string): string => readFileSync(holderFile(path), 'utf8').trim();
 
 function openLocked(path: string): number | null {
   try {
     return openSync(path, LOCKED, 0o600);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EAGAIN') return null;
+    if ((err as NodeJS.ErrnoException).code === TAKEN) return null;
     throw err;
   }
 }
