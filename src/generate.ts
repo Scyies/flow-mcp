@@ -15,8 +15,8 @@ import { inFlowTab, type FlowTab } from './tab.ts';
 
 const THIS_FILE = 'src/generate.ts';
 
-/** Flow's requests that start a generation of each kind, by the names of the procedures that they call. An edit can only be quoted so far. */
-const START: Record<Exclude<Use, 'edit'>, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
+/** Flow's requests that start a generation of each kind, by the names of the procedures that they call. */
+const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b', edit: 'jIps6' };
 /** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in the picker for a start frame. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
@@ -87,7 +87,7 @@ export async function start(
   const asked = askedOf(args);
   const parts = partsOf(asked.prompt, asked.references?.length ?? 0);
   for (const name of ['resolution', 'length'] as const)
-    if (asked[name] === null && quoted.quote[name] !== null)
+    if (asked[name] === null && quoted.quote[name] !== null && !(name === 'length' && quoted.quote.edit)) // an edit has the length of its video
       throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
   const total = quoted.quote.total_credits;
   if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
@@ -300,6 +300,8 @@ type Armed = {
   frame?: string;
   /** The media ids of the reference pictures, in the order that Flow sends them. */
   references?: string[];
+  /** The video that Flow edits, the part of it that was quoted, and the whole seconds that the price is for. */
+  video?: { id: string; start: number; end: number; seconds: number };
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
   ratio?: number;
   resolution?: number;
@@ -311,12 +313,14 @@ type Armed = {
 /** The generation that was asked for and quoted, as `click` lets it out. */
 function armedFor(id: string, { type, project, count, start_frame: frame, references }: Asked, parts: Part[], { quote, prices, references: items }: Quoted): Armed {
   const use = useOf(type, { start_frame: frame, references: items });
-  if (use === 'edit') throw new Error('An edit can only be quoted so far'); // `referencesFor` has refused the video already
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
-  const order = references && orderOf(references, parts);
-  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, items), count, models, ...numbers, state: 'held' };
+  const edited = items.find(({ type }) => type === 'video');
+  const video = edited && { id: edited.id, start: quote.video_start!, end: quote.video_end!, seconds: quote.length! };
+  // A pointer counts the video too, but Flow has it in another place than the pictures
+  const order = references && orderOf(references, parts).filter((id) => id !== edited?.id);
+  return { id, use, procedure: START[use], type, frame, references: order, video, project, prompt: inFlow(parts, items), count, models, ...numbers, state: 'held' };
 }
 
 /**
@@ -365,7 +369,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
  * Checks Flow's request for a generation against what was asked for, and puts our id in the place of the page's own. Runs
  * in the page, so it can use nothing from this file. An error stops the request.
  */
-export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, ratio, resolution }: Omit<Armed, 'state'>): string {
+export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, video, ratio, resolution }: Omit<Armed, 'state'>): string {
   const must = (is: boolean, what: string) => {
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
@@ -378,9 +382,10 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
   const outputs: any[] = request[0];
   const isImage = type === 'image';
   const isReferencedVideo = use === 'videoFromReferences';
-  const [ratioAt, modelAt] = isImage ? [4, 5] : isReferencedVideo ? [3, 2] : [2, 1];
+  const isEdit = use === 'edit';
+  const [promptAt, modelAt, ratioAt] = isImage ? [8, 5, 4] : isEdit ? [1, 2, 3] : isReferencedVideo ? [0, 2, 3] : [0, 1, 2];
   must(calls[0][0][0] === procedure, 'another procedure');
-  must(!isReferencedVideo || request.length === 3, `${request.length} fields, not 3`);
+  must(!(isReferencedVideo || isEdit) || request.length === 3, `${request.length} fields, not 3`);
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
   // The texts of a prompt, and the other parts between them: the mentions, and a second text in a row, which nobody asked for
   const split = (parts: any[]) => {
@@ -398,8 +403,28 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
     const [before, after] = [i > 0, i < asked.others.length].map((isNextToMention) => (isNextToMention ? ['', ' '] : ['']));
     return before.some((space) => after.some((other) => text === space + asked.texts[i] + other));
   };
+  const requireVideo = (part: any) => {
+    must(Array.isArray(part) && !!video, 'no video where it was');
+    const [before, edited, first, last, between, start, end] = part;
+    must(part.length === 7 && before === null && between === null, 'something attached to the video');
+    must(edited === video!.id, `the video ${edited}, which is not the one that was asked for`);
+    // [8, 766666667] is seconds and nanoseconds, and [] is 0. Counted in whole numbers, as 5.1 - 2.1 is less than 3 for a computer
+    const nanoseconds = (time: any) => {
+      const isTime = Array.isArray(time) && time.length <= 2 && time.every((value) => value === null || (Number.isInteger(value) && value >= 0)) && (time[1] ?? 0) < 1e9;
+      return isTime ? (time[0] ?? 0) * 1e9 + (time[1] ?? 0) : NaN;
+    };
+    const [from, to] = [nanoseconds(start), nanoseconds(end)];
+    const isNear = (time: number, asked: number) => Math.abs(time / 1e9 - asked) <= 0.05;
+    must(isNear(from, video!.start) && isNear(to, video!.end), `${from / 1e9} to ${to / 1e9} s of the video, not ${video!.start} to ${video!.end}`);
+    // Flow's page counts 30 frames a second for an uploaded video, and 24 for one that Flow made
+    const isFrame = (frame: unknown, time: number, rate: number) => typeof frame === 'number' && Math.abs(frame - (time / 1e9) * rate) <= 1;
+    must([24, 30].some((rate) => isFrame(first, from, rate) && isFrame(last, to, rate)), `the frames ${first} to ${last}, which are not its seconds ${from / 1e9} to ${to / 1e9}`);
+    // The model has the same name for every length, so only this ties the request to its price
+    const seconds = Math.floor((to - from) / 1e9);
+    must(seconds === video!.seconds, `${seconds} whole seconds of the video, not the ${video!.seconds} of the quote, and so another price`);
+  };
   for (const output of outputs) {
-    const text = isImage ? output[8] : output[0];
+    const text = output[promptAt];
     const parts = (isImage ? text : text?.[2])?.[0];
     must(Array.isArray(parts) && same(text, isImage ? [parts] : [null, null, [parts]]), 'another prompt, or something attached to it');
     const { texts, others } = split(parts);
@@ -407,13 +432,17 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
     must(!isImage || [0, 1, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
     const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
-    if (isReferencedVideo) {
-      must(same(output[1], references?.map((id) => [null, id])), `the pictures ${JSON.stringify(output[1])}, which are not those that were asked for`);
-      // 5 has two ids of Flow's page, and 7 would have the voices. The resolution is last, and Flow leaves it out for 720p (1)
-      const ids = output[5];
+    if (isReferencedVideo || isEdit) {
+      const [picturesAt, idsAt, resolutionAt] = isEdit ? [8, 4, 12] : [1, 5, 11];
+      must(same(output[picturesAt] ?? null, references?.length ? references.map((id) => [null, id]) : null), `the pictures ${JSON.stringify(output[picturesAt] ?? null)}, which are not those that were asked for`);
+      const ids = output[idsAt]; // two ids of Flow's page
       must(ids?.length === 6 && ids.every((value: unknown, i: number) => (i < 4 ? value === null : isId(value))), 'something attached to the prompt');
-      must([4, 6, 7, 8, 9, 10].every((i) => (output[i] ?? null) === null) && output.length <= 12, 'something attached to the prompt');
-      must(same(output.slice(11), resolution === 1 ? [] : [[resolution]]), 'another resolution');
+      // One of the other fields would have the voices, and all were empty
+      const known = [promptAt, modelAt, ratioAt, picturesAt, idsAt, resolutionAt, ...(isEdit ? [0] : [])];
+      must(output.every((value: unknown, i: number) => known.includes(i) || value === null), 'something attached to the prompt');
+      // The resolution is last, and Flow leaves it out for 720p (1)
+      must(same(output.slice(resolutionAt), resolution === 1 ? [] : [[resolution]]), 'another resolution');
+      if (isEdit) requireVideo(output[0]);
     } else {
       // With a first frame, the field after the ratio has it, and the next one has what is there without
       must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
@@ -429,6 +458,7 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');
   const ids = request.at(-1);
   must(Array.isArray(ids) && isId(ids[0]), 'no id where it was');
+  must(!isEdit || (ids.length === 2 && request[1].length === 11 && [0, 2, 3, 4, 6, 7, 8, 9].every((i) => request[1][i] === null)), 'something attached to it');
   ids[0] = id;
   calls[0][0][1] = JSON.stringify(request);
   form.set('f.req', JSON.stringify(calls));
@@ -503,9 +533,11 @@ export const REFUSALS = [3, 5, 7, 8, 9, 16];
 /** Flow's answer has the ids of the media that it will make, or an error instead. */
 export function outcomeOf(text: string, procedure: string): Outcome {
   const answer = answerIn(text, procedure) as any[] | undefined;
-  const media = answer?.[procedure === START.image ? 0 : 3];
-  const ids = Array.isArray(media) ? media.map((medium: any) => medium?.[0]) : [];
-  if (ids.length && ids.every((id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id))) return { state: 'submitted', media_ids: ids };
+  // Flow's answer to an edit was never recorded, so it can have them in either place
+  for (const at of procedure === START.image ? [0] : procedure === START.edit ? [3, 0] : [3]) {
+    const ids = Array.isArray(answer?.[at]) ? answer[at].map((medium: any) => medium?.[0]) : [];
+    if (ids.length && ids.every((id: unknown) => typeof id === 'string' && /^[0-9a-f-]{36}$/.test(id))) return { state: 'submitted', media_ids: ids };
+  }
   for (const line of text.split('\n').filter((line) => line.startsWith('[[')))
     try {
       const refused = JSON.parse(line).find(([, name, data]: unknown[]) => name === procedure && !data);

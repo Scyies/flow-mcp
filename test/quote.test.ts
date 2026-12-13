@@ -485,8 +485,9 @@ test('what Flow would do to a video without a word is an error', () => {
   assert.throws(() => referencesFor(content, ['a', 'b'], { type: 'image' }), /can't make an image from a video/);
   assert.throws(() => referencesFor(content, ['b', 'g'], { type: 'video' }), /one video at a time.*has 2/);
   assert.throws(() => referencesFor(content, ['b'], { type: 'video', length: 8 }), /Leave length out/);
-  assert.throws(() => referencesFor(content, ['b', 'a'], { type: 'video', length: 8 }, false), /flow_generate does not take a video in references yet.*flow_quote/);
-  assert.equal(referencesFor(content, ['a'], { type: 'video', length: 8 }, false).length, 1);
+  // Flow drops a mention of a video from the prompt
+  assert.throws(() => referencesFor(content, ['a', 'b', 'd'], { type: 'video' }, ['a', 'b']), /^Error: \{\{2\}\} points at the video.*[Dd]escribe.*in words/);
+  assert.equal(referencesFor(content, ['a', 'b', 'd'], { type: 'video' }, ['a', 'd']).length, 3);
 });
 
 test('a picture without a thumbnail that the server can read is an error', () => {

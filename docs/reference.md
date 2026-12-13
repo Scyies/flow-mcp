@@ -14,7 +14,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
 | `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video) and `references` (pictures for an image or a video, and for a video also one video) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
-| `flow_generate` | as for `flow_quote`, all of it, but no video in `references` yet, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. |
+| `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
 
@@ -114,7 +114,7 @@ pictures: 13 s with 14 references, but up to the limit of 40 s while the compute
   so the page isn't loaded again for it.
 
 **The price of an edit.** One of `references` can be a finished video of the project, alone or with pictures, at any place in the
-list. Flow then makes no new video: it edits that one, and uses the pictures for it. `flow_generate` can't start an edit yet.
+list. Flow then always edits that video, and uses the pictures for it. `flow_generate` starts the edit, see Editing a video.
 
 - The answer has `edit: true`. `model` is the one that edits, whatever the composer had, `length` the length of the edit in whole
   seconds, rounded down, and `video_start` and `video_end` are the seconds that Flow takes, as its trim bar shows them. The price
@@ -173,12 +173,22 @@ page checks before the request leaves that this picture is in it, and no other.
 product that must stay the same. Flow gets them in the order given, unless the prompt has pointers (see below), and the
 same check covers them. How many it takes depends on the model and comes from Flow's price list. More is an error that
 says how many, before any picture is attached. A model that has no price with references, or none for this length and
-resolution, is an error too. A video in `references` is an error here: only `flow_quote` takes one so far.
+resolution, is an error too.
 
 For a video, the server chooses Flow's Elements mode, called Ingredients in English, and puts the earlier settings back
 afterwards. Its quote is the total that Flow shows, checked against the price list for pictures to video.
 `start_frame` and `references` use different video modes and cannot be used together. The same id twice, an unknown id or
 an item from another project is an error. Two pictures with the same title are matched by their thumbnails.
+
+**Editing a video.** With a finished video of the project in `references`, for `type: video`, Flow always edits that video. It can't
+use one only as an example for a new video. The edit is a new item in the project, and the first video stays as it was.
+
+- Up to 5 pictures can go with the video (see The price of an edit), such as "Replace the cube with the object of {{2}}". A second
+  video, a `start_frame` and a `length` can't. `model` is needed, and must be the one that edits. `resolution` and `count` work as for a new video.
+- `{{n}}` counts every item of `references`, the video too. A pointer to the video itself is an error, as Flow drops it from the
+  prompt: describe the video in words, such as "the video" or what is seen in it.
+- The same check covers the request: this video, its seconds, the pictures and the prompt. The name of the model says nothing about
+  the length of an edit, so the whole seconds in the request must also be those that the price is for.
 
 **Pointers.** `{{1}}` in the prompt points at the first of `references`, `{{2}}` at the second: "The woman of {{1}} holds the bag
 of {{2}}". Flow then gets a real mention of that picture, as when a person types `@` and picks it. It works for an image and for a
@@ -299,7 +309,7 @@ The answers are the same in both, except for `credits_reset_text` and the words 
 The names that the code looks for, in each language, are in
 [`src/labels.ts`](../src/labels.ts).
 
-- **Generations:** the click sends `Z9cAtf` for an image, `YhhmEf` for a video, `eb1hJf` for one with a start frame and `MZZa6b` for pictures to video. Flow's page makes up an id for each click
+- **Generations:** the click sends `Z9cAtf` for an image, `YhhmEf` for a video, `eb1hJf` for one with a start frame, `MZZa6b` for pictures to video and `jIps6` for the edit of a video. Flow's page makes up an id for each click
   and puts it last in the request. Flow keeps it with every output of that click. The server puts its own id there, which
   is in the record before the click. So a job is found again also when the answer is lost.
 - **Several accounts:** an address has the number of the account, such as `/u/1/project/...` for the second one. An address

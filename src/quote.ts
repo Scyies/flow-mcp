@@ -88,7 +88,7 @@ export async function withComposer<T extends object>(
         const { account, page, labels, load, screenshot } = tab;
         const content = await readProject(page, project);
         const frame = start_frame === undefined ? null : pictureFor(content, start_frame, wanted);
-        const items = references === undefined ? null : referencesFor(content, references, wanted, !work);
+        const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned);
         await waitForPlan(page);
         const prices = await readPrices(page);
         // Flow takes the model that edits, whatever is chosen, and no longer shows it
@@ -151,15 +151,17 @@ export function pictureFor(content: unknown, id: string, wanted: Wanted): Item {
   return itemIn(content, id, ['image']);
 }
 
-/** The references, in this order. What Flow would change or leave out for a video without a word is an error. */
-export function referencesFor(content: unknown, ids: string[], wanted: Wanted, isQuote = true): Item[] {
+/** The references, in this order. What Flow would change or leave out without a word is an error. `mentioned` are those that the prompt points at. */
+export function referencesFor(content: unknown, ids: string[], wanted: Wanted, mentioned: string[] = []): Item[] {
   requireAttachable(wanted, { references: ids });
   const videos = itemsOf(content).filter(({ media_id, type }) => type === 'video' && ids.includes(media_id!));
   if (videos.length) {
     if (wanted.type === 'image') throw new Error("Flow can't make an image from a video. Leave the video out of references");
-    if (!isQuote) throw new Error('flow_generate does not take a video in references yet. Only flow_quote does, and gives the price of the edit');
     if (videos.length > 1) throw new Error(`Flow edits one video at a time, and references has ${videos.length}. Leave the others out`);
     if (wanted.length !== undefined) throw new Error('Flow edits the video in references at its own length. Leave length out');
+    const { media_id } = videos[0];
+    if (mentioned.includes(media_id!))
+      throw new Error(`{{${ids.indexOf(media_id!) + 1}}} points at the video, and Flow drops that from the prompt. Describe the video in words instead, such as "the video". Nothing was started`);
   }
   return ids.map((id) => itemIn(content, id, wanted.type === 'video' ? ['image', 'video'] : ['image']));
 }

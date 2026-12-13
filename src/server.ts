@@ -62,7 +62,8 @@ const references = z
     'The media_ids of finished pictures in this project, for an image or a video. Cannot be used with start_frame. Point at one in ' +
       'the prompt of flow_generate: {{1}} is the first of them. A position in words, such as "image 2", works only for an image. For a ' +
       'video it is not safe: the wrong picture can be used. A pointer changes the order in which Flow gets the pictures, so never mix the ' +
-      'two in one prompt. In flow_quote, one of them can be a finished video: Flow then edits that video. flow_generate does not take a video yet',
+      'two in one prompt. With type video, one of them can be a finished video. Flow then always edits that video, and uses the pictures for ' +
+      'it. {{n}} counts the video too, but a pointer to it is an error: describe it in words',
   );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
@@ -178,7 +179,7 @@ const tools: Record<string, FlowTool> = {
       'person and a product that must stay the same. Flow gets them in the order given, unless the prompt of flow_generate points at some. ' +
       'One of references can be a finished video, if type is video: Flow then edits that video, and uses the pictures for it. The answer has edit: true, the ' +
       'model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow takes. Leave length out then, and model too, or ' +
-      'give the one that edits. A video that is too short or too long is an error with its length and the limit. flow_generate does not take a video yet. ' +
+      'give the one that edits. A video that is too short or too long is an error with its length and the limit. ' +
       'More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
@@ -210,8 +211,10 @@ const tools: Record<string, FlowTool> = {
       'what became of the first call. So after a timeout or an error, call again with the same key and the same arguments. A new ' +
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
-      'whenever Flow has them for the model. In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the ' +
-      'woman of {{1}} holds the bag of {{2}}". Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
+      'whenever Flow has them for the model. With a finished video in references, Flow makes no new video from the prompt: it always edits that ' +
+      'one, all of it. The edit is a new item, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
+      'start_frame and no length, and model must be the one that edits. The answer then has edit, video_start and video_end. ' +
+      'In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the woman of {{1}} holds the bag of {{2}}". Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
     // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -222,14 +225,14 @@ const tools: Record<string, FlowTool> = {
         .refine((text) => text.trim() !== '', 'The prompt is empty')
         .describe(
           'What to make. {{1}} points at the first of references, {{2}} at the second, also more than once: Flow gets a mention of that ' +
-            'picture there. The number has no spaces or leading zero. {{ for anything else is an error, also without references, and ' +
-            'nothing is started. The rest is sent as it is, at most with a space more next to a mention',
+            'picture there. A pointer to a video is an error: describe the video in words, such as "the video". The number has no spaces ' +
+            'or leading zero. {{ for anything else is an error, also without references, and nothing is started. The rest is sent as it is, at most with a space more next to a mention',
         ),
       type,
       model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),
       ratio: setting.describe('The aspect ratio, such as 9:16'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Needed whenever Flow has it for the model'),
-      length: length.optional().describe('The length of a video in seconds. Needed whenever Flow has it for the model'),
+      length: length.optional().describe('The length of a new video in seconds. Needed whenever Flow has it for the model. Leave it out with a video in references'),
       start_frame: start_frame.optional(),
       references: references.optional(),
       count,
