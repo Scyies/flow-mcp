@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { flowTab, loadFlow, openFlow, runsHeadless } from '../src/browser.ts';
 import { loadConfig } from '../src/config.ts';
-import { inFlowTab, requireProject } from '../src/tab.ts';
+import { inFlowTab, requireAccount, requireProject } from '../src/tab.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
 after(() => rmSync(home, { recursive: true, maxRetries: 10 })); // Windows frees a killed process's program a moment later
@@ -79,6 +79,20 @@ test('sees that a project is missing for every account', () => {
   for (const path of ['404?reason=project', 'u/1/404?reason=project'])
     assert.throws(() => requireProject({ url: () => `https://flow.google.com/${path}` } as never), /Flow has no such project/);
   requireProject({ url: () => `https://flow.google.com/u/1/project/${id}` } as never);
+});
+
+test("sees that the account signed out when Flow sends the tab to Google's sign-in", async () => {
+  // A page on which no header and no link to sign in ever shows
+  const nothing = { count: async () => 0, evaluateAll: async () => [], getByLabel: () => nothing };
+  for (const url of [
+    `https://accounts.google.com/v3/signin/identifier?continue=https%3A%2F%2Fflow.google.com%2Fproject%2F${id}&flowName=GlifWebSignIn`,
+    'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fflow.google.com%2F',
+  ]) {
+    const page = { isClosed: () => false, url: () => url, locator: () => nothing };
+    const started = Date.now();
+    await assert.rejects(requireAccount(page as never), /^Error: signed out, run setup \(npm run setup\)/, url);
+    assert.ok(Date.now() - started < 2_000, 'at once, not after the time limit for the header');
+  }
 });
 
 test('a page loads in the language of the settings, or in the one of the account', async () => {

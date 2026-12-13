@@ -87,15 +87,19 @@ function requirePage(path: string): string {
 /** The page of a project. Tools check it before they wait for the tab, so a wrong id is an error at once. */
 export const projectPage = (project: string): string => requirePage(`/project/${project}`);
 
-async function requireAccount(page: Page): Promise<string> {
+const SIGNED_OUT = 'signed out, run setup (npm run setup). It opens a window for the login, and the browser runs without one again after it';
+
+export async function requireAccount(page: Page): Promise<string> {
   // Google's sign-in link, which Flow's landing page has for someone who is signed out
   const signIn = page.locator('a[href^="https://accounts.google.com/ServiceLogin"]');
   for (const deadline = Date.now() + ACCOUNT_SECONDS * 1000; Date.now() < deadline; await sleep(250)) {
     if (page.isClosed()) break;
+    // Flow can also send the tab to Google's sign-in page instead of its own
+    if (URL.parse(page.url())?.hostname === 'accounts.google.com') throw new Error(SIGNED_OUT);
     requireProject(page);
     const account = await readAccount(page).catch(() => null); // the page can still be loading
     if (account) return account;
-    if (await signIn.count().catch(() => 0)) throw new Error('signed out, run setup (npm run setup). It opens a window for the login, and the browser runs without one again after it');
+    if (await signIn.count().catch(() => 0)) throw new Error(SIGNED_OUT);
   }
   // A project page has no header until Flow has loaded what is in the project
   const isLoading = page.url().includes('/project/') && !(await page.locator('flow-header-user-icon').count().catch(() => 1));
