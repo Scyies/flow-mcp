@@ -134,12 +134,12 @@ test('arguments that are wrong whatever Flow shows fail at once, also while anot
     ['flow_upload', { project: 'x', file }, /is not a page of Flow/],
     ['flow_quote', { ...quote, project: 'x', type: 'video' }, /is not a page of Flow/],
     ['flow_quote', { ...quote, type: 'image', start_frame: 'a' }, /^Only a video can begin with a picture/],
-    ['flow_quote', { ...quote, type: 'video', references: ['a'] }, /^Only an image can be made after references/],
-    ['flow_quote', { ...quote, type: 'video', start_frame: 'a', references: ['b'] }, /^Only an image can be made after references/],
+    ['flow_quote', { ...quote, type: 'video', start_frame: 'a', references: ['b'] }, /^start_frame and references.*Leave one of them out/],
     ['flow_quote', { ...quote, type: 'image', length: 8 }, /^An image has no length/],
     ['flow_quote', { ...quote, type: 'image', references: ['a', 'b', 'a'] }, /^references has the media id "a" twice/],
     ['flow_generate', { ...generation, type: 'image', start_frame: 'a' }, /^Only a video can begin with a picture/],
     ['flow_generate', { ...generation, project: 'x', type: 'video' }, /is not a page of Flow/],
+    ['flow_generate', { ...generation, type: 'video', start_frame: 'a', references: ['b'] }, /^start_frame and references.*Leave one of them out/],
   ] as const) {
     const { text, seconds } = await call(name, args);
     assert.match(text, error, name);
