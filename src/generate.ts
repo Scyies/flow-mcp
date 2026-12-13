@@ -15,7 +15,7 @@ import { inFlowTab, type FlowTab } from './tab.ts';
 const THIS_FILE = 'src/generate.ts';
 
 /** Flow's requests that start a generation, by the names of the procedures that they call. */
-const START = { image: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf' };
+const START = { image: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
 /** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in the picker for a start frame. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
@@ -183,7 +183,7 @@ type Armed = {
   models: string[];
   /** The media id of the picture that a video begins with. */
   frame?: string;
-  /** The media ids of the pictures that an image is made after. */
+  /** The media ids of the reference pictures, in order. */
   references?: string[];
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
   ratio?: number;
@@ -197,7 +197,7 @@ type Armed = {
 async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame, references }: Asked, { quote, prices }: Quoted): Promise<void> {
   const models = usesOf(prices, quote, useOf({ start_frame: frame, references })).filter(({ total }) => total === quote.total_credits).map((use) => use.id);
   const numbers = { ratio: NUMBERS[type].ratio[quote.ratio], resolution: NUMBERS[type].resolution[quote.resolution?.toLowerCase() ?? ''] };
-  const procedure = START[frame ? 'videoFromFrame' : type];
+  const procedure = START[frame ? 'videoFromFrame' : type === 'video' && references ? 'videoFromReferences' : type];
   const armed: Armed = { id, procedure, type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
   await page.evaluate((armed) => void ((window as any).flowGeneration = armed), armed);
 }
@@ -258,6 +258,8 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
   const request = JSON.parse(calls[0][0][1]);
   const outputs: any[] = request[0];
   const isImage = type === 'image';
+  const isReferencedVideo = !isImage && references !== undefined;
+  must(!isReferencedVideo || calls[0][0][0] === 'MZZa6b', 'another procedure');
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
   for (const output of outputs) {
     const text = [[[prompt]]];
@@ -265,13 +267,18 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     must(!isImage || [0, 1, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
     const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
-    // With a first frame, the field after the ratio has it, and the next one has what is there without
-    must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
+    if (isReferencedVideo) {
+      must(same(output[1], references.map((id) => [null, id])), `the pictures ${JSON.stringify(output[1])}, which are not those that were asked for`);
+      must(output.every((value: unknown, i: number) => [0, 1, 2, 3, 5, 11].includes(i) || value === null), 'something attached to the prompt');
+    } else {
+      // With a first frame, the field after the ratio has it, and the next one has what is there without
+      must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
+    }
     must(!frame || output[4]?.[1] === frame, `the picture ${output[4]?.[1]}, which is not the one that was asked for`);
     must(!frame || [2, 3, 4].every((i) => output[4][i] === null), 'a second picture');
-    const model = output[isImage ? 5 : 1];
+    const model = output[isImage ? 5 : isReferencedVideo ? 2 : 1];
     must(models.includes(model), `the model ${model}, which is not the one of the quote (${models})`);
-    must(ratio === undefined || output[isImage ? 4 : 2] === ratio, 'another ratio');
+    must(ratio === undefined || output[isImage ? 4 : isReferencedVideo ? 3 : 2] === ratio, 'another ratio');
     must(resolution === undefined || output[17] === resolution, 'another resolution');
   }
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');

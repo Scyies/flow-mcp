@@ -49,6 +49,46 @@ test('lets an image out with the references that were asked for', () => {
   assert.deepEqual(sent(claim(images(withPictures(own, id)), aReferenced))[0], [withPictures(own, id)]);
 });
 
+// MZZa6b, 2026-12-13, 10-paid-position.txt; neutral prompt, media ids and tokens.
+const referencedVideo = (...pictures: string[]): unknown[] => [
+  [null, null, [[[prompt]]]], pictures.map((id) => [null, id]), 'macaron_cookie_r2v_3s_360p', 2, null,
+  [null, null, null, null, id, own], null, null, null, null, null, [4],
+];
+const referencedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'MZZa6b');
+const aReferencedVideo = { ...aVideo, models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, references: [own, id, project] };
+
+test('lets pictures to video out with exactly the pictures in their order and our job id', () => {
+  const output = referencedVideo(own, id, project);
+  assert.deepEqual(sent(claim(referencedVideos(output), aReferencedVideo)), [[output], where, [id, 2]]);
+  const veo = referencedVideo(own).slice(0, 6).with(2, 'veo_3_1_r2v_lite');
+  claim(referencedVideos(veo), { ...aReferencedVideo, models: ['veo_3_1_r2v_lite'], references: [own] });
+  claim(referencedVideos(output, output), { ...aReferencedVideo, count: 2 });
+});
+
+test('a pictures-to-video body cannot call another procedure', () => {
+  const text = body([[referencedVideo(own, id, project)], where, [own, 2]], 'jIps6');
+  assert.throws(() => claim(text, aReferencedVideo), /another procedure/);
+});
+
+// The voice field is from 03-voices.txt. An attached video has more fields than a picture.
+for (const [name, output, asked, problem] of [
+  ['another picture', referencedVideo(own, own, project), aReferencedVideo, /the pictures/],
+  ['another order', referencedVideo(id, own, project), aReferencedVideo, /the pictures/],
+  ['a missing picture', referencedVideo(own, id), aReferencedVideo, /the pictures/],
+  ['an extra picture', referencedVideo(own, id, project, own), aReferencedVideo, /the pictures/],
+  ['another prompt', referencedVideo(own, id, project).with(0, [null, null, [[['wrong']]]]), aReferencedVideo, /another prompt/],
+  ['another model', referencedVideo(own, id, project).with(2, 'macaron_cookie_r2v_15s_360p'), aReferencedVideo, /the model/],
+  ['another ratio', referencedVideo(own, id, project).with(3, 1), aReferencedVideo, /another ratio/],
+  ['another count', referencedVideo(own, id, project), { ...aReferencedVideo, count: 2 }, /outputs, not 2/],
+  ['another project', referencedVideo(own, id, project), { ...aReferencedVideo, project: own }, /another project/],
+  ['a video', referencedVideo(own, id, project).with(1, [[null, own, 0, 90, null, [], [3]]]), aReferencedVideo, /the pictures/],
+  ['a voice', referencedVideo(own, id, project).with(7, [['charon']]), aReferencedVideo, /something attached/],
+  ['an attachment in a new field', [...referencedVideo(own, id, project), [['unasked']]], aReferencedVideo, /something attached/],
+] as const)
+  test(`stops pictures to video with ${name}`, () => {
+    assert.throws(() => claim(referencedVideos([...output]), asked), problem);
+  });
+
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
 for (const [name, text, asked, problem] of [
   ['another prompt', images(image([[['First line']]])), anImage, /another prompt/],
