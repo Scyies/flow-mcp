@@ -231,25 +231,37 @@ export async function stopBrowser(cfg: FlowConfig): Promise<'stopped' | 'not-run
   for (const way of ['port', 'SIGTERM', 'SIGKILL'] as const) {
     const ours = profileBrowser(cfg);
     if (!ours) return 'stopped';
-    if (way !== 'port') process.kill(Number(ours.pid), way);
-    else if (!(await closeThroughPort(cfg))) continue;
+    if (way !== 'port') {
+      try {
+        process.kill(Number(ours.pid), way);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') return 'stopped'; // it ended since profileBrowser saw it
+        throw err;
+      }
+    } else if (!(await closeThroughPort(cfg))) continue;
     for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(250))
       if (!profileBrowser(cfg)) return 'stopped';
   }
   throw new Error('The browser still runs after it was killed');
 }
 
-/** False when the browser doesn't take the request. */
+/** False when the browser doesn't take the request, also when it doesn't answer it within 3 s: it hangs, so it gets a signal. */
 async function closeThroughPort(cfg: FlowConfig): Promise<boolean> {
   const url = (await whatAnswers(cfg))?.webSocketDebuggerUrl;
   if (!url) return false;
   const socket = new WebSocket(url);
   return new Promise((resolve) => {
+    const settle = (sent: boolean) => {
+      clearTimeout(limit);
+      resolve(sent); // the first call counts
+    };
+    const limit = setTimeout(() => (settle(false), socket.close()), 3_000);
     socket.onopen = () => {
       socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
-      resolve(true);
+      settle(true);
     };
-    socket.onerror = () => resolve(false); // such as a port that WebSocket refuses, like 6666
+    socket.onerror = () => settle(false); // such as a port that WebSocket refuses, like 6666
+    socket.onclose = () => settle(false);
   });
 }
 
