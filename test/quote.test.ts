@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, onlyReads, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireWhole, settingsOf, totalsOf, useOf, usesOf, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, settingsOf, totalsOf, useOf, usesOf, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -376,25 +376,124 @@ test('only a model that edits can have a video, and a quote without a model is f
   assert.equal(editorFor(two, 'Veo 3.1 Lite'), 'Veo 3.1 - Lite');
 });
 
-test('a video counts only when Flow edits all of it', () => {
-  const limits = { shortest: 3, longest: 15 };
-  // As Flow's trim bar stood for real videos on 2026-12-13
-  for (const [end, length] of [[3, 3.018594], [10, 10.0078], [4.01, 4.017052], [5.410249, 5.410249]]) requireWhole({ start: 0, end, length }, limits);
-  // Up to 0.1 s counts as nothing, at the limit and at both handles
-  for (const [start, end, length] of [[0, 15, 15.02], [0, 15, 15.09], [0, 5, 5.09], [0.09, 5, 5]]) requireWhole({ start, end, length }, limits);
-  assert.throws(() => requireWhole({ start: 0, end: 15, length: 15.11 }, limits), /The video is 15\.11 s long.*at most 15 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 5, length: 5.11 }, limits), /only 0 to 5 s/);
-  assert.throws(() => requireWhole({ start: 0.11, end: 5, length: 5 }, limits), /only 0\.11 to 5 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 15, length: 28.003265 }, limits), /The video is 28\.003 s long.*at most 15 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 15, length: 15.4 }, limits), /The video is 15\.4 s long.*at most 15 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 2, length: 2.020136 }, limits), /The video is 2\.02 s long.*at least 3 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 2.996, length: 2.996 }, limits), /The video is 2\.996 s long.*at least 3 s/);
-  // Flow has no price for a part under its limit, however close the handle is to the end
-  assert.throws(() => requireWhole({ start: 0, end: 2.985, length: 3.003 }, limits), /only 0 to 2\.985 s of the video's 3\.003 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 5, length: 5.4 }, limits), /only 0 to 5 s of the video's 5\.4 s/);
-  assert.throws(() => requireWhole({ start: 1, end: 5.4, length: 5.4 }, limits), /only 1 to 5\.4 s of the video's 5\.4 s/);
+const limits = { shortest: 3, longest: 15 };
+// As Flow's trim bar stands at first for real videos, 2026-12-13
+const of28s: Cut = { start: 0, end: 15, length: 28.003265 };
+const of10s: Cut = { start: 0, end: 10, length: 10.0078 };
+const of5s: Cut = { start: 0, end: 5.410249, length: 5.410249 };
+/** Where the handles have to go, and the whole seconds of the price. */
+const planned = (bar: Cut, asked: { video_start?: number; video_end?: number } = {}, rate = 30) => {
+  const { start, end, seconds } = planCut(bar, asked, limits, rate);
+  return [start, end, seconds];
+};
+
+test('a video without seconds counts only when Flow edits all of it', () => {
+  // The handles stay where they are
+  for (const [end, length] of [[3, 3.018594], [10, 10.0078], [4.01, 4.017052], [5.410249, 5.410249], [5, 5.09]]) assert.deepEqual(planned({ start: 0, end, length }), [0, end, Math.floor(end)]);
+  // Up to 0.1 s counts as nothing, also at the limit
+  for (const length of [15.02, 15.09]) assert.deepEqual(planned({ start: 0, end: 15, length }), [0, 15, 15]);
+  // A handle that stands earlier goes to the end, and one that stands late to the start
+  for (const bar of [{ start: 0, end: 5, length: 5.11 }, { start: 0.2, end: 5.11, length: 5.11 }]) assert.deepEqual(planned(bar), [0, 5.11, 5]);
+  assert.deepEqual(planned({ start: 0, end: 2.985, length: 3.003 }), [0, 3.003, 3]);
+  assert.deepEqual(planned({ start: 0, end: 12, length: 15.05 }), [0, 15, 15]);
+  assert.throws(() => planned({ start: 0, end: 15, length: 15.11 }), /^Error: The video is 15\.11 s long, and Flow edits at most 15 s\. Give a video_start and a video_end/);
+  assert.throws(() => planned(of28s), /^Error: The video is 28\.003 s long, and Flow edits at most 15 s\. Give a video_start and a video_end/);
+  assert.throws(() => planned({ start: 0, end: 2, length: 2.020136 }), /^Error: The video is 2\.02 s long, and Flow edits at least 3 s\. Use a longer video/);
+  assert.throws(() => planned({ start: 0, end: 2.996, length: 2.996 }), /^Error: The video is 2\.996 s long.*at least 3 s/);
   // The limits are those that are given
-  assert.throws(() => requireWhole({ start: 0, end: 11, length: 11 }, { shortest: 3, longest: 10 }), /at most 10 s/);
+  assert.throws(() => planCut({ start: 0, end: 11, length: 11 }, {}, { shortest: 3, longest: 10 }, 30), /at most 10 s/);
+});
+
+test('the seconds that were asked for are where the handles go', () => {
+  for (const [video_start, video_end] of [[5, 9], [12, 20], [20, 27], [20, 23], [25, 28], [24.5, 27.5], [2.1, 5.1], [0, 3], [13, 28], [0, 15]])
+    assert.deepEqual(planned(of28s, { video_start, video_end }), [video_start, video_end, Math.floor(Math.round((video_end - video_start) * 1000) / 1000)]);
+  // Flow works in whole frames: 8.75 s is between two of 30, and is one of 24
+  assert.deepEqual(planned(of28s, { video_start: 5.5, video_end: 8.75 }), [5.5, 8.767, 3]);
+  assert.deepEqual(planned(of28s, { video_start: 5.5, video_end: 8.75 }, 24), [5.5, 8.75, 3]);
+  // What is left out is the start or the end of the video
+  assert.deepEqual(planned(of28s, { video_start: 25 }), [25, 28.003265, 3]);
+  assert.deepEqual(planned(of28s, { video_end: 8 }), [0, 8, 8]);
+  assert.deepEqual(planned(of10s, { video_start: 6 }), [6, 10, 4]);
+  // Flow gives the length a little too long: the last 15 of 28 s are no more than 15
+  assert.deepEqual(planned(of28s, { video_start: 13 }), [13, 28, 15]);
+  // An end that Flow's own end has, or that is at most 0.05 s after it, is the end of the video
+  assert.deepEqual(planned(of10s, { video_end: 10 }), [0, 10, 10]);
+  for (const video_end of [5.4, 5.41, 5.410249, 5.45]) assert.equal(planned(of5s, { video_start: 1, video_end })[2], 4);
+});
+
+test('a cut that Flow has no price for, or that the video does not have, is an error that says what to give', () => {
+  for (const [asked, problem] of [
+    [{ video_start: 5, video_end: 7.99 }, /^Error: 5 to 7\.99 s are 2\.99 s, and Flow edits at least 3 s/],
+    [{ video_start: 5, video_end: 20.01 }, /^Error: 5 to 20\.01 s are 15\.01 s, and Flow edits at most 15 s/],
+    [{ video_start: 25, video_end: 28.06 }, /^Error: The video is 28\.003 s long, and video_end is 28\.06/],
+    [{ video_start: 28.5, video_end: 31.5 }, /^Error: The video is 28\.003 s long, and video_(start is 28\.5|end is 31\.5)/],
+    [{ video_start: 29 }, /^Error: The video is 28\.003 s long, and video_start is 29/],
+    [{ video_start: 26 }, /^Error: 26 to 28\.003 s are 2\.003 s, and Flow edits at least 3 s/],
+    [{ video_start: 5 }, /^Error: 5 to 28\.003 s are 23\.003 s, and Flow edits at most 15 s\. Give a video_start and a video_end/],
+    [{ video_end: 20 }, /^Error: 0 to 20 s are 20 s, and Flow edits at most 15 s\. Give a video_start and a video_end/],
+  ] as [{ video_start?: number; video_end?: number }, RegExp][])
+    assert.throws(() => planned(of28s, asked), problem, JSON.stringify(asked));
+});
+
+test('the whole seconds are those of the frames that Flow sends', () => {
+  for (const [start, end, rate, seconds] of [[0, 3, 30, 3], [2.1, 5.1, 30, 3], [2.1, 5.1, 24, 3], [0, 2.99, 30, 3], [0, 2.98, 30, 2], [0, 2.98, 24, 3], [0.02, 3, 30, 2], [0, 5.410249, 30, 5]])
+    assert.equal(wholeSeconds({ start, end }, rate), seconds, `${start} to ${end} at ${rate}`);
+});
+
+test('a cut whose frames would have another price than its seconds moves by a frame, and is never quoted too low', () => {
+  // 8.99 s is sent as 9 s of 30 frames each, and the shown price would be the one of 3.99 s
+  const [start, end, seconds] = planned(of28s, { video_start: 5, video_end: 8.99 });
+  assert.deepEqual([start, end, seconds], [5, 8.967, 3]);
+  assert.equal(wholeSeconds({ start, end }, 30), 3);
+  // Only the side that was asked for can move
+  assert.deepEqual(planned({ start: 0, end: 5, length: 5 }, { video_start: 1.01 }), [1.033, 5, 3]);
+  // The seconds that Flow shows between the handles have to be the same ones too: 12.83 - 5.833 is less than 7
+  assert.deepEqual(planned({ start: 0, end: 12.83, length: 12.83 }, { video_start: 5.83, video_end: 12.83 }), [5.8, 12.83, 7]);
+  // An upload that ends there has no other side. Flow takes thousandths, so 5.983 s is still the frame before
+  assert.deepEqual(planned({ start: 0, end: 5.983, length: 5.983 }), [0, 5.983, 5]);
+  for (const length of [5.984, 5.99]) {
+    const bar = { start: 0, end: length, length };
+    assert.throws(() => planned(bar), new RegExp(`^Error: The video ends at ${length === 5.99 ? '5\\.99' : '5\\.984'} s.*Flow.*6 s.*price of 5.*Give video_end 5\\.96`));
+    assert.deepEqual(planned(bar, { video_end: 5.96 }), [0, 5.967, 5]);
+  }
+});
+
+test('handles that stand elsewhere than asked are an error', () => {
+  const plan = planCut(of28s, { video_start: 5, video_end: 9 }, limits, 30);
+  for (const [start, end] of [[5, 9], [5.0003, 8.9997], [4.97, 9], [5, 9.03]]) requireSet({ start, end, length: 28.003265 }, plan, 30);
+  for (const [start, end] of [[0, 15], [4.8, 9], [5, 9.2], [5.06, 9.06], [5, 8.94]])
+    assert.throws(() => requireSet({ start, end, length: 28.003265 }, plan, 30), new RegExp(`stands at ${start} to ${end} s, not at 5 to 9 s.*src/quote\\.ts`));
+  // Within the 0.05 s, with another price in the request or in Flow's own count
+  assert.throws(() => requireSet({ start: 5.03, end: 9, length: 28.003265 }, plan, 30), /stands at/);
+  assert.throws(() => requireSet({ start: 5.002, end: 9, length: 28.003265 }, plan, 30), /stands at/);
+});
+
+/** Flow's trim bar by the code of its page: a handle keeps 0.5 s from the other one, and the two at most 15 s. The mouse has steps of 1/64 px. */
+function drags(bar: Cut, plan: { start: number; end: number }, pxPerSecond: number): { bar: Cut; tries: number } {
+  for (let tries = 0; ; tries++) {
+    const drag = nextDrag(bar, plan, 15);
+    if (!drag || tries > 8) return { bar, tries };
+    const to = bar[drag.side] + Math.round((drag.to - bar[drag.side]) * pxPerSecond * 64) / 64 / pxPerSecond;
+    bar = drag.side === 'start' ? { ...bar, start: Math.max(0, bar.end - 15, Math.min(bar.end - 0.5, to)) } : { ...bar, end: Math.max(bar.start + 0.5, Math.min(bar.start + 15, bar.length, to)) };
+  }
+}
+
+test('any cut is reached with a few drags, also a late one of a video that the bar never shows whole', () => {
+  const reach = (first: Cut, asked: { video_start?: number; video_end?: number }, pxPerSecond = 22) => {
+    const plan = planCut(first, asked, limits, 30);
+    const { bar, tries } = drags(first, plan, pxPerSecond);
+    requireSet(bar, plan, 30);
+    return tries;
+  };
+  assert.equal(reach(of28s, { video_end: 15 }), 0);
+  assert.ok(reach(of28s, { video_start: 5, video_end: 9 }) <= 2);
+  assert.ok(reach(of28s, { video_start: 25 }) <= 4);
+  assert.ok(reach(of28s, { video_start: 13 }) <= 3);
+  assert.ok(reach({ start: 0, end: 15, length: 60.01 }, { video_start: 50, video_end: 55 }) <= 8);
+  assert.ok(reach(of10s, { video_start: 2, video_end: 6 }, 35.2) <= 2);
+  // To the end of the video, and not a little before it, where the cut can have a second less
+  assert.equal(drags({ start: 12, end: 14, length: 14.832569 }, { start: 11.833, end: 14.832569 }, 23.7).bar.end, 14.832569);
+  for (let start = 0; start <= 25; start += 0.137) for (const span of [3, 3.4, 7.98, 14.99, 15]) if (start + span <= 28) assert.ok(reach(of28s, { video_start: start, video_end: start + span }) <= 4, `${start} + ${span}`);
 });
 
 // 2026-12-13: the popup with a video of 3 s in the composer. Flow shows no model, and the length only in the summary
@@ -410,17 +509,19 @@ test('reads the settings of an edit, for which Flow shows no model', () => {
 test('the quote of an edit says so, with the seconds that Flow takes', async () => {
   const page = (popup: Popup) => ({ evaluate: async () => popup, isClosed: () => true }) as never;
   const wanted = { type: 'video' as const, model: 'Omni 1.2 Flash', count: 1 };
-  const attached = { references: [picture, clip], cut: { start: 0, end: 3, length: 3.018594 } };
+  const attached = { references: [picture, clip], cut: { start: 0, end: 3, length: 3.018594, seconds: 3 } };
   assert.deepEqual(await readQuote(page(edit), labels, wanted, editPrices(), attached), { total_credits: 3, ...edited, edit: true, video_start: 0, video_end: 3 });
   // The price of pictures to video is 3 as well: the one of another length shows which list counts
   await assert.rejects(readQuote(page({ ...edit, quote: 'A geração vai usar 9 créditos' }), labels, wanted, editPrices(), attached), /shows 9 credits.*cost 3/);
   // Still the length of before the video was attached
   await assert.rejects(readQuote(page({ ...edit, summary: 'Vídeo · 360p · 8s x1', quote: 'A geração vai usar 8 créditos' }), labels, wanted, editPrices(), attached), /shows 8 s.*0 to 3 s/);
   const long = { ...edit, summary: 'Vídeo · 360p · 5s x1', quote: 'A geração vai usar 5 créditos' };
-  assert.equal((await readQuote(page(long), labels, wanted, editPrices(), { references: [clip], cut: { start: 0, end: 5.410249, length: 5.410249 } })).total_credits, 5);
+  assert.equal((await readQuote(page(long), labels, wanted, editPrices(), { references: [clip], cut: { start: 0, end: 5.410249, length: 5.410249, seconds: 5 } })).total_credits, 5);
   // Flow rounds down: 3.6 s cost as much as 3 s
-  const { length, total_credits, video_start, video_end } = await readQuote(page(edit), labels, wanted, editPrices(), { references: [clip], cut: { start: 0.05, end: 3.65, length: 4.2 } });
+  const { length, total_credits, video_start, video_end } = await readQuote(page(edit), labels, wanted, editPrices(), { references: [clip], cut: { start: 0.05, end: 3.65, length: 4.2, seconds: 3 } });
   assert.deepEqual({ length, total_credits, video_start, video_end }, { length: 3, total_credits: 3, video_start: 0.05, video_end: 3.65 });
+  // For a computer, 5.1 - 2.1 is under 3
+  assert.equal((await readQuote(page(edit), labels, wanted, editPrices(), { references: [clip], cut: { start: 2.1, end: 5.1, length: 28, seconds: 3 } })).total_credits, 3);
 });
 
 test("takes as many references as Flow's list says for the model", () => {
@@ -487,6 +588,11 @@ test('what Flow would do to a video without a word is an error', () => {
   assert.throws(() => referencesFor(content, ['a', 'b'], { type: 'image' }), /can't make an image from a video/);
   assert.throws(() => referencesFor(content, ['b', 'g'], { type: 'video' }), /one video at a time.*has 2/);
   assert.throws(() => referencesFor(content, ['b'], { type: 'video', length: 8 }), /Leave length out/);
+  // Without a video there is nothing to cut, and Flow would make a new video of any length
+  for (const seconds of [{ video_start: 1 }, { video_end: 4 }]) {
+    assert.throws(() => referencesFor(content, ['a', 'd'], { type: 'video' }, [], seconds), /references has no video.*Leave video_start and video_end out/);
+    assert.equal(referencesFor(content, ['a', 'b'], { type: 'video' }, [], seconds).length, 2);
+  }
   // Flow drops a mention of a video from the prompt
   assert.throws(() => referencesFor(content, ['a', 'b', 'd'], { type: 'video' }, ['a', 'b']), /^Error: \{\{2\}\} points at the video.*[Dd]escribe.*in words/);
   assert.equal(referencesFor(content, ['a', 'b', 'd'], { type: 'video' }, ['a', 'd']).length, 3);
@@ -512,6 +618,9 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
   for (const fine of [
     { project, type: 'video' as const, start_frame: 'a', length: 8 },
     { project, type: 'image' as const, references: ['a', 'b'] },
+    { project, type: 'video' as const, references: ['a'], video_start: 5, video_end: 9 },
+    { project, type: 'video' as const, references: ['a'], video_start: 5 },
+    { project, type: 'video' as const, references: ['a'], video_end: 9 },
     { project },
   ])
     requireComposable(fine);
@@ -523,6 +632,12 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
     [{ project, type: 'video', start_frame: 'a', references: ['b'] }, /start_frame.*references.*Leave.*out/],
     [{ project, type: 'image', start_frame: 'a', references: ['b'] }, /Only a video can begin with a picture/],
     [{ project, type: 'image', references: ['a', 'b', 'a'] }, /references has the media id "a" twice$/],
+    [{ project, type: 'video', video_start: 5 }, /video_start and video_end.*a video in references/],
+    [{ project, type: 'video', video_end: 5, start_frame: 'a' }, /video_start and video_end.*a video in references/],
+    [{ project, type: 'image', video_end: 5, references: ['a'] }, /video_start and video_end.*only.*type video/],
+    [{ project, type: 'video', video_start: 9, video_end: 5, references: ['a'] }, /video_end is 5.*after video_start, 9$/],
+    [{ project, type: 'video', video_start: 5, video_end: 5, references: ['a'] }, /video_end is 5.*after video_start, 5$/],
+    [{ project, type: 'video', video_end: 0, references: ['a'] }, /video_end is 0.*after video_start, 0$/],
     [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],
   ] as [Parameters<typeof requireComposable>[0], RegExp][])
     assert.throws(() => requireComposable(wrong), problem, JSON.stringify(wrong));

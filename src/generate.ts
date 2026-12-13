@@ -53,7 +53,7 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
   try {
-    const { project, prompt, start_frame, references, type, model, ratio, resolution, length, count } = asked;
+    const { project, prompt, start_frame, references, video_start, video_end, type, model, ratio, resolution, length, count } = asked;
     const parts = partsOf(prompt, references?.length ?? 0);
     const mentioned = references?.filter((_, i) => parts.includes(i));
     const wanted = { type, model, ratio, count, ...(resolution && { resolution }), ...(length && { length }) };
@@ -61,7 +61,7 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
       cfg,
       project,
       wanted,
-      { start_frame, references, mentioned },
+      { start_frame, references, video_start, video_end, mentioned },
       (tab, quoted) => start(cfg, args, tab, quoted, signal, (record) => void (mine = record)),
       (page) => page.addInitScript({ content: `(${watchGenerations})(${JSON.stringify(HARMLESS)}, ${claim})` }),
     );
@@ -151,7 +151,7 @@ function requireSame({ asked: was }: Generation, asked: Asked): void {
   const differs = (Object.keys({ ...was, ...asked }) as (keyof Asked)[]).filter((name) => JSON.stringify(was[name]) !== JSON.stringify(asked[name]));
   if (differs.length)
     throw new Error(
-      `This key was used for another generation: ${differs.map((name) => `${name} was ${JSON.stringify(was[name])}`).join(', ')}. ` +
+      `This key was used for another generation: ${differs.map((name) => `${name} was ${JSON.stringify(was[name]) ?? 'left out'}`).join(', ')}. ` +
         'Use a new key only for a new generation',
     );
 }
@@ -311,13 +311,14 @@ type Armed = {
 };
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
-function armedFor(id: string, { type, project, count, start_frame: frame, references }: Asked, parts: Part[], { quote, prices, references: items }: Quoted): Armed {
+function armedFor(id: string, { type, project, count, start_frame: frame, references, video_start, video_end }: Asked, parts: Part[], { quote, prices, references: items }: Quoted): Armed {
   const use = useOf(type, { start_frame: frame, references: items });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
   const edited = items.find(({ type }) => type === 'video');
-  const video = edited && { id: edited.id, start: quote.video_start!, end: quote.video_end!, seconds: quote.length!, rate: edited.rate! };
+  // What was asked for, and only for what was left out where the handles stood
+  const video = edited && { id: edited.id, start: video_start ?? quote.video_start!, end: video_end ?? quote.video_end!, seconds: quote.length!, rate: edited.rate! };
   // A pointer counts the video too, but Flow has it in another place than the pictures
   const order = references && orderOf(references, parts).filter((id) => id !== edited?.id);
   return { id, use, procedure: START[use], type, frame, references: order, video, project, prompt: inFlow(parts, items), count, models, ...numbers, state: 'held' };

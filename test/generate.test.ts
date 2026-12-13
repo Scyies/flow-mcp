@@ -9,7 +9,7 @@ import { jobOf, outputsOf } from '../src/assets.ts';
 import { claim, click, flowGenerate, hold, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import { inFlow, orderOf, partsOf, type FlowPart } from '../src/prompt.ts';
-import { onlyReads, type Quoted } from '../src/quote.ts';
+import { onlyReads, planCut, wholeSeconds, type Quoted } from '../src/quote.ts';
 import type { Call } from '../src/tab-lock.ts';
 
 const project = '123e4567-e89b-12d3-a456-426614174000';
@@ -168,6 +168,42 @@ test('stops an edit whose whole seconds are not those of the quote', () => {
   // Within the 0.05 s, and all the same another price
   assert.throws(() => claim(edits(editedVideo(cutOf(0, 96, [], [4]))), { ...anEdit, video: { id: own, start: 0, end: 3.98, seconds: 3, rate: 24 } }), /4 whole seconds/);
   assert.throws(() => claim(edits(editedVideo(cutOf(1, 72, [null, 41666667], [3]))), { ...anEdit, video: { id: own, start: 0, end: 3, seconds: 3, rate: 24 } }), /2 whole seconds/);
+});
+
+/** What Flow's page makes of its two handles, by its code on 2026-12-13: the seconds that it shows, which give the shown price, and the video in its request. */
+function inFlowsRequest(start: number, end: number, rate: number) {
+  const [from, to] = [start, end].map((handle) => Math.round(handle * 1000) / 1000);
+  const [first, last] = [from, to].map((seconds) => Math.round(seconds * rate));
+  const time = (seconds: number) => {
+    const [whole, nanoseconds] = [Math.floor(seconds), Math.round((seconds - Math.floor(seconds)) * 1e9)];
+    return nanoseconds ? [whole || null, nanoseconds] : whole ? [whole] : [];
+  };
+  return { shown: Math.floor(Math.round((to - from) * 1000) / 1000), video: cutOf(first, last, time(first / rate), time(last / rate)) };
+}
+
+// The quote counts whole seconds in quote.ts and the check of the request in claim, which can use nothing from there. Both are the price
+test('the quote, the shown price and the request of every cut have the same whole seconds', () => {
+  const limits = { shortest: 3, longest: 15 };
+  const bar = { start: 0, end: 15, length: 30.02 };
+  let cuts = 0;
+  for (const rate of [24, 30])
+    for (let frame = 0; frame <= 27 * rate; frame++)
+      // At a frame and between two, with a length of whole seconds, and just under and over it
+      for (const start of [frame / rate, (frame + 0.49) / rate])
+        for (const more of [0, 0.004, 0.02, 0.5, 0.97, 0.99, 0.999]) {
+          const length = 3 + (frame % 12) + more;
+          if (start + length > 30) continue;
+          const asked = { video_start: start, video_end: start + length };
+          const plan = planCut(bar, asked, limits, rate);
+          const { shown, video } = inFlowsRequest(plan.start, plan.end, rate);
+          const at = JSON.stringify({ ...asked, rate });
+          assert.deepEqual([plan.seconds, shown, wholeSeconds(plan, rate)], [Math.floor(Math.round(length * 1e6) / 1e6), plan.seconds, plan.seconds], at);
+          const armed = { ...anEdit, video: { id: own, start, end: start + length, seconds: plan.seconds, rate } };
+          claim(edits(editedVideo(video)), armed);
+          if (more === 0) assert.throws(() => claim(edits(editedVideo(video)), { ...armed, video: { ...armed.video, seconds: plan.seconds - 1 } }), /whole seconds/, at);
+          cuts++;
+        }
+  assert.ok(cuts > 15_000, `${cuts} cuts`);
 });
 
 const twoPictures = editedVideo(threeSeconds, [id, project]);
@@ -540,7 +576,7 @@ test('a key that was used for another generation is an error that says what diff
   const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
   const turn: Call['turn'] = (work) => work(() => {});
   await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'x', count: 2 }, { turn, signal }), /another generation: prompt was .*, count was 1\.[^]*with one@example\.com[^]*can have spent its price/);
-  await assert.rejects(flowGenerate(cfg, { ...again, start_frame: own }, { turn, signal }), /another generation: start_frame was undefined/);
+  await assert.rejects(flowGenerate(cfg, { ...again, start_frame: own }, { turn, signal }), /another generation: start_frame was left out\./);
   dropGeneration(cfg, generation.key);
 });
 
@@ -551,6 +587,25 @@ test('the same references with a used key are no difference, and in another orde
   const turn: Call['turn'] = (work) => work(() => {});
   await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'x', references: [own, id] }, { turn, signal }), /another generation: prompt was [^,]*\. /);
   await assert.rejects(flowGenerate(cfg, { ...again, references: [id, own] }, { turn, signal }), /another generation: references was \["/);
+  dropGeneration(cfg, generation.key);
+});
+
+test('a used key with another part of the video is an error that says what differs', async () => {
+  const edit = { ...generation.asked, type: 'video' as const, references: [own], video_start: 5, video_end: 9 };
+  const { resolution, length, ...asked } = edit;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn: Call['turn'] = () => assert.fail('waited for the tab');
+  addGeneration(cfg, { ...generation, asked: edit });
+  await assert.rejects(flowGenerate(cfg, { ...again, video_start: 6 }, { turn, signal }), /another generation: video_start was 5\. /);
+  await assert.rejects(flowGenerate(cfg, { ...again, video_end: 10 }, { turn, signal }), /another generation: video_end was 9\. /);
+  await assert.rejects(flowGenerate(cfg, { ...again, video_start: undefined }, { turn, signal }), /another generation: video_start was 5\. /);
+  await assert.rejects(flowGenerate(cfg, again, { turn: () => Promise.reject(new Error('the same call')), signal }), /^Error: the same call/);
+  dropGeneration(cfg, generation.key);
+  // A record from before there were seconds
+  const { video_start, video_end, ...old } = edit;
+  addGeneration(cfg, { ...generation, asked: old });
+  await assert.rejects(flowGenerate(cfg, again, { turn, signal }), /another generation: video_start was left out, video_end was left out\. /);
+  await assert.rejects(flowGenerate(cfg, { ...again, video_start: undefined, video_end: undefined }, { turn: () => Promise.reject(new Error('the same call')), signal }), /^Error: the same call/);
   dropGeneration(cfg, generation.key);
 });
 
@@ -792,6 +847,15 @@ test('an edit needs no length, and only the request with its video, seconds and 
   dropGeneration(cfg, 'an edit');
   const uploaded = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(165, 263, [5, 500000000], [8, 766666667]))), 'jIps6') });
   assert.equal((await startEdit(uploaded.tab, {}, quotedEdit(part, 30))).state, 'submitted');
+  dropGeneration(cfg, 'an edit');
+  // With seconds in the call, the request is compared with those, and not with where the handles stood
+  const cut = { video_start: 5.5, video_end: 8.5 };
+  const another = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(134, 206, [5, 583333333], [8, 583333333]))), 'jIps6').catch(() => {}) });
+  await assert.rejects(startEdit(another.tab, cut, quotedEdit({ video_start: 5.58, video_end: 8.58 })), /5\.583333333 to 8\.583333333 s of the video, not 5\.5 to 8\.5/);
+  const right = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(132, 204, [5, 500000000], [8, 500000000]))), 'jIps6') });
+  assert.equal((await startEdit(right.tab, cut, quotedEdit(cut))).state, 'submitted');
+  const { asked: kept } = readGeneration(cfg, 'an edit')!;
+  assert.deepEqual([kept.video_start, kept.video_end], [5.5, 8.5]);
   dropGeneration(cfg, 'an edit');
   await assert.rejects(startEdit(flowTab().tab, { resolution: undefined }), /Give the resolution too: Flow shows 360p/);
   await assert.rejects(startEdit(flowTab().tab, { max_credits: 2 }), /costs 3 credits, and max_credits is 2/);

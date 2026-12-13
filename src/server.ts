@@ -53,7 +53,7 @@ const setting = z.string().trim().min(1);
 // Arguments that several tools take
 const project = z.string().describe('The id of the project, from flow_projects');
 const type = z.enum(['image', 'video']).describe('What to make: image or video');
-const length = z.int().positive().describe('The length of a video in seconds. Only for a new video: with a video in references, its own length counts');
+const length = z.int().positive().describe('The length of a video in seconds. Only for a new video: with a video in references, its own length counts, or the part from video_start to video_end');
 const start_frame = z.string().describe('Only for a video: the media_id of a picture in the project that the video begins with');
 const references = z
   .array(z.string())
@@ -64,6 +64,17 @@ const references = z
       'video it is not safe: the wrong picture can be used. A pointer changes the order in which Flow gets the pictures, so never mix the ' +
       'two in one prompt. With type video, one of them can be a finished video. Flow then always edits that video, and uses the pictures for ' +
       'it. {{n}} counts the video too, but a pointer to it is an error: describe it in words',
+  );
+const video_start = z
+  .number()
+  .nonnegative()
+  .describe('Only with a finished video in references: the second of that video where the edit begins, also with a fraction, such as 2.5. Left out: its start');
+const video_end = z
+  .number()
+  .nonnegative()
+  .describe(
+    'Only with a finished video in references: the second of that video where the edit ends, also with a fraction. Left out: its end. ' +
+      'The result has only the seconds from video_start to here',
   );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
@@ -178,8 +189,9 @@ const tools: Record<string, FlowTool> = {
       'video begins with. references, for an image or a video, are the media_ids of finished pictures in this project, such as a ' +
       'person and a product that must stay the same. Flow gets them in the order given, unless the prompt of flow_generate points at some. ' +
       'One of references can be a finished video, if type is video: Flow then edits that video, and uses the pictures for it. The answer has edit: true, the ' +
-      'model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow takes. Leave length out then, and model too, or ' +
-      'give the one that edits. A video that is too short or too long is an error with its length and the limit. ' +
+      'model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow takes. Give video_start and video_end to edit only that part, in seconds of the ' +
+      'video: for a video that is longer than Flow can edit, you have to. Leave length out then, and model too, or ' +
+      'give the one that edits. A video or a part that is too short or too long is an error with its length and the limit. ' +
       'More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
@@ -198,6 +210,8 @@ const tools: Record<string, FlowTool> = {
       length: length.optional(),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      video_start: video_start.optional(),
+      video_end: video_end.optional(),
       count,
     }),
     run: inTurn(flowQuote, requireComposable),
@@ -212,7 +226,7 @@ const tools: Record<string, FlowTool> = {
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
       'whenever Flow has them for the model. With a finished video in references, Flow makes no new video from the prompt: it always edits that ' +
-      'one, all of it. The edit is a new item, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
+      'one, all of it or the part from video_start to video_end. The edit is a new item with only those seconds, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
       'start_frame and no length, and model must be the one that edits. The answer then has edit, video_start and video_end. ' +
       'In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the woman of {{1}} holds the bag of {{2}}". Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
@@ -235,6 +249,8 @@ const tools: Record<string, FlowTool> = {
       length: length.optional().describe('The length of a new video in seconds. Needed whenever Flow has it for the model. Leave it out with a video in references'),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      video_start: video_start.optional(),
+      video_end: video_end.optional(),
       count,
       max_credits: z
         .int()

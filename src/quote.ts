@@ -31,25 +31,32 @@ const SAVED = 'flow-prompt-box-settings';
 const ALL_SAVED = 'flow-prompt-box-';
 
 /** Media ids in the project: the picture that a video begins with, or references. Those are pictures, and for a video also one video, which Flow then edits. */
-export type Attached = { start_frame?: string; references?: string[] };
+export type Attached = { start_frame?: string; references?: string[] } & Seconds;
+/** The part of the video in the references that Flow has to edit. Without a start it begins with the video, and without an end it goes to its end. */
+export type Seconds = { video_start?: number; video_end?: number };
 
-export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted) =>
-  withComposer(cfg, project, wanted, { start_frame, references });
+export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, video_start, video_end, ...wanted }: { project: string } & Attached & Wanted) =>
+  withComposer(cfg, project, wanted, { start_frame, references, video_start, video_end });
 
 /**
  * The errors that the arguments of a quote or a generation have whatever Flow shows, so a call gets them at once, before
  * it waits for the tab. The page checks them again.
  */
-export function requireComposable({ project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted): void {
+export function requireComposable({ project, start_frame, references, video_start, video_end, ...wanted }: { project: string } & Attached & Wanted): void {
   projectPage(project);
-  requireAttachable(wanted, { start_frame, references });
+  requireAttachable(wanted, { start_frame, references, video_start, video_end });
   if (wanted.type === 'image' && wanted.length !== undefined) throw new Error(NO_LENGTH);
 }
 
 const NO_LENGTH = 'An image has no length. Leave length out';
 
 /** Only a video can begin with a picture. An image or a video takes references, each of them once. */
-function requireAttachable({ type }: Wanted, { start_frame, references }: Attached): void {
+function requireAttachable({ type }: Wanted, { start_frame, references, video_start, video_end }: Attached): void {
+  if (video_start !== undefined || video_end !== undefined) {
+    if (type !== 'video') throw new Error('video_start and video_end are only for type video. Leave them out');
+    if (references === undefined) throw new Error('video_start and video_end are the part of a video in references that Flow edits. Give that video in references, or leave them out');
+    if (video_end !== undefined && video_end <= (video_start ?? 0)) throw new Error(`video_end is ${video_end}, and it has to be after video_start, ${video_start ?? 0}`);
+  }
   if (start_frame !== undefined && type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
   if (references === undefined) return;
   if (start_frame !== undefined) throw new Error('start_frame and references use different video modes. Leave one of them out');
@@ -71,11 +78,12 @@ export async function withComposer<T extends object>(
   cfg: FlowConfig,
   project: string,
   wanted: Wanted,
-  { start_frame, references, mentioned = [] }: Attached & { mentioned?: string[] } = {},
+  { start_frame, references, video_start, video_end, mentioned = [] }: Attached & { mentioned?: string[] } = {},
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
-  requireComposable({ project, ...wanted, start_frame, references });
+  const seconds = { video_start, video_end };
+  requireComposable({ project, ...wanted, start_frame, references, ...seconds });
   const path = `/project/${project}`;
   let before: Settings | undefined;
   let isBack = true;
@@ -88,7 +96,7 @@ export async function withComposer<T extends object>(
         const { account, page, labels, load, screenshot } = tab;
         const content = await readProject(page, project);
         const frame = start_frame === undefined ? null : pictureFor(content, start_frame, wanted);
-        const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned);
+        const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned, seconds);
         await waitForPlan(page);
         const prices = await readPrices(page);
         // Flow takes the model that edits, whatever is chosen, and no longer shows it
@@ -111,7 +119,7 @@ export async function withComposer<T extends object>(
         await keepUnsaved(page);
         const quote = await setComposer(page, labels, asked)
           .then(() => frame && attach(page, labels, frame))
-          .then(() => items && attachReferences(page, labels, items, prices, mentioned))
+          .then(() => items && attachReferences(page, labels, items, prices, mentioned, seconds))
           .then((cut) => readQuote(page, labels, asked, prices, { start_frame, references: items, cut }))
           .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices, references: items ?? [] })) }))
           .catch(async (err) => {
@@ -152,17 +160,18 @@ export function pictureFor(content: unknown, id: string, wanted: Wanted): Item {
 }
 
 /** The references, in this order. What Flow would change or leave out without a word is an error. `mentioned` are those that the prompt points at. */
-export function referencesFor(content: unknown, ids: string[], wanted: Wanted, mentioned: string[] = []): Item[] {
-  requireAttachable(wanted, { references: ids });
+export function referencesFor(content: unknown, ids: string[], wanted: Wanted, mentioned: string[] = [], seconds: Seconds = {}): Item[] {
+  requireAttachable(wanted, { references: ids, ...seconds });
   const videos = itemsOf(content).filter(({ media_id, type }) => type === 'video' && ids.includes(media_id!));
   if (videos.length) {
     if (wanted.type === 'image') throw new Error("Flow can't make an image from a video. Leave the video out of references");
     if (videos.length > 1) throw new Error(`Flow edits one video at a time, and references has ${videos.length}. Leave the others out`);
-    if (wanted.length !== undefined) throw new Error('Flow edits the video in references at its own length. Leave length out');
+    if (wanted.length !== undefined) throw new Error('Flow edits the video in references at its own length. Leave length out. video_start and video_end choose a part of it');
     const { media_id } = videos[0];
     if (mentioned.includes(media_id!))
       throw new Error(`{{${ids.indexOf(media_id!) + 1}}} points at the video, and Flow drops that from the prompt. Describe the video in words instead, such as "the video". Nothing was started`);
-  }
+  } else if (seconds.video_start !== undefined || seconds.video_end !== undefined)
+    throw new Error('references has no video that Flow could edit a part of. Leave video_start and video_end out');
   return ids.map((id) => itemIn(content, id, wanted.type === 'video' ? ['image', 'video'] : ['image']));
 }
 
@@ -180,8 +189,8 @@ const PICKER = 'flow-add-menu-popover-content';
 /**
  * Takes the item from Flow's open picker, which closes then. The picker attaches it, or mentions it after an @ in the
  * prompt. A row of its list has no id. Its title can be that of many items, and the outputs of one click are in no certain
- * order. Only the address of the thumbnail belongs to one item. `whenSelected` runs before the item is attached, while the
- * picker shows it.
+ * order. Only the address of the thumbnail belongs to one item. `whenSelected` runs right before each click that can attach
+ * the item, while the picker shows it, as Flow forgets what was set there when another row was selected in between.
  */
 export async function pickItem(page: Page, { composer }: Labels, { type, title, thumbnail }: Item, whenSelected?: () => Promise<void>): Promise<void> {
   const picker = page.locator(PICKER);
@@ -211,17 +220,22 @@ export async function pickItem(page: Page, { composer }: Labels, { type, title, 
     await row.click({ timeout: 2_000 });
     throw new Error(`Flow's list of pictures does not select ${JSON.stringify(title)}`);
   };
-  if (whenSelected) {
-    await until(page, select);
-    await whenSelected();
+  for (const deadline = Date.now() + 10_000; ; await sleep(50)) {
+    const isClosed = await until(page, async () => {
+      if (!(await picker.count())) return true; // a click that seemed to fail has attached it
+      await select();
+      return false;
+    });
+    if (isClosed) return;
+    await whenSelected?.();
+    try {
+      await row.click({ timeout: 2_000 });
+      // The search can take effect between the look and the click, and Flow then selects another row. Then the click only selected
+      return await picker.waitFor({ state: 'detached', timeout: 2_000 });
+    } catch (err) {
+      if (page.isClosed() || Date.now() > deadline) throw err;
+    }
   }
-  await until(page, async () => {
-    if (!(await picker.count())) return; // a click that seemed to fail has attached it
-    await select();
-    await row.click({ timeout: 2_000 });
-    // The search can take effect between the look and the click, and Flow then selects another row. Then the click only selected
-    await picker.waitFor({ state: 'detached', timeout: 2_000 });
-  });
 }
 
 /** Chooses in the open popup what a video is made of. The icon of each choice is the same in every language. */
@@ -249,25 +263,26 @@ async function attach(page: Page, labels: Labels, picture: Item): Promise<void> 
  * in the request. Those that the prompt mentions come with it, but the quote needs at least one. Gives the part of the video
  * that Flow edits, if there is a video.
  */
-async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[]): Promise<Cut | undefined> {
+async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[], seconds: Seconds): Promise<Cut & { seconds: number } | undefined> {
   const { settings } = await readComposer(page, labels);
   const limits = hasVideo(items) ? requireEditRoom(prices, settings, items.length - 1) : undefined;
   if (!limits) requireRoom(prices, settings, items.length);
+  else if (seconds.video_end !== undefined) requireSpan(seconds.video_start ?? 0, seconds.video_end, limits); // the rest needs the length of the video
   if (settings.type === 'video') await chooseVideoType(page, /^\s*chrome_extension\s*$/, 'elements');
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
   const bar = box.locator('flow-ingredient-bar');
   const others = items.filter(({ id }) => !mentioned.includes(id));
   let pictures = 0;
-  let cut: Cut | undefined;
+  let cut: Cut & { seconds: number } | undefined;
   for (const item of others.length ? others : items.slice(0, 1)) {
     const name = JSON.stringify(item.title);
     await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
     if (limits && item.type === 'video') {
       await pickItem(page, labels, item, async () => {
-        cut = await readCut(page, item);
-        requireWhole(cut, limits);
+        cut = await setCut(page, item, seconds, limits);
       });
+      if (!cut) throw new Error(`Flow's list of pictures closed before the server could set which part of the video ${name} Flow edits. Did someone use the window?`);
       // No request checks the video of a quote, so its address has to be the right one here. An uploaded video plays in the
       // composer, and one that Flow made is a picture there
       const own = page.locator(`:is(img, video)[src*="/${item.thumbnail}"]`);
@@ -285,11 +300,9 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
 export type Cut = { start: number; end: number; length: number };
 
 /** Reads the trim bar of the video that the picker shows. It has its handles when the video has loaded. */
-async function readCut(page: Page, { title, thumbnail }: Item): Promise<Cut> {
-  // For a moment, the bar can still be that of the row before
-  const bar = page.locator(`${PICKER} flow-video-trimmer`).filter({ has: page.locator(`video[src*="/${thumbnail}"]`) });
+async function readCut(page: Page, item: Item): Promise<Cut> {
   const read = async (side: 'start' | 'end') => {
-    const handle = await shown(bar.locator(`.timeline-handle-${side}`), `the ${side} of the trim bar for ${JSON.stringify(title)}`, THIS_FILE);
+    const handle = await shown(trimBar(page, item).locator(`.timeline-handle-${side}`), `the ${side} of the trim bar for ${JSON.stringify(item.title)}`, THIS_FILE);
     return handle.evaluate((handle) => [handle.ariaValueNow, handle.ariaValueMax].map((text) => (text ? Number(text) : NaN)), undefined, { timeout: 2_000 });
   };
   const [[start], [end, length]] = [await read('start'), await read('end')];
@@ -297,16 +310,143 @@ async function readCut(page: Page, { title, thumbnail }: Item): Promise<Cut> {
   return { start, end, length };
 }
 
+/** The trim bar of the video that the picker shows. For a moment, it can still be that of the row before. */
+const trimBar = (page: Page, { thumbnail }: Item) => page.locator(`${PICKER} flow-video-trimmer`).filter({ has: page.locator(`video[src*="/${thumbnail}"]`) });
+
 /** Flow gives the length of a video a little too long, such as 3.019 for 3 s. Up to this many seconds count as nothing. */
 const SLACK = 0.1;
+/** How far from the seconds that were asked for an edit can be. `claim` in src/generate.ts checks the request with the same number. */
+const NEAR = 0.05;
 
-/** An error when Flow can't edit all of this video. */
-export function requireWhole({ start, end, length }: Cut, { shortest, longest }: { shortest: number; longest: number }): void {
-  const [from, to, all] = [start, end, length].map((seconds) => Math.round(seconds * 1000) / 1000);
-  if (length > longest + SLACK) throw new Error(`The video is ${all} s long, and Flow edits at most ${longest} s. Use a shorter video`);
-  if (length < shortest) throw new Error(`The video is ${all} s long, and Flow edits at least ${shortest} s. Use a longer video`);
-  if (start > SLACK || length - end > SLACK || end - start < shortest)
-    throw new Error(`Flow would edit only ${from} to ${to} s of the video's ${all} s, and the server can't change that yet. Use a video of another length`);
+type Limits = { shortest: number; longest: number };
+/** Where the handles have to go, what was asked for, and the whole seconds that Flow then edits, which make the price. */
+type Plan = { start: number; end: number; asked: { start: number; end: number }; seconds: number };
+
+// Flow's page takes the handles in thousandths of a second, and cuts at whole frames
+const thousandths = (seconds: number) => Math.round(seconds * 1000) / 1000;
+const frameAt = (seconds: number, rate: number) => Math.round(thousandths(seconds) * rate);
+
+/** The whole seconds that Flow edits with the handles there. Counted in frames, as 5.1 - 2.1 is less than 3 for a computer. */
+export const wholeSeconds = ({ start, end }: { start: number; end: number }, rate: number) => Math.floor((frameAt(end, rate) - frameAt(start, rate)) / rate);
+
+/** The whole seconds that Flow's page shows with the handles there, and gives the price of. */
+const shownSeconds = ({ start, end }: { start: number; end: number }) => Math.floor(thousandths(thousandths(end) - thousandths(start)));
+
+/** An error when Flow has no price for an edit of these seconds. */
+function requireSpan(from: number, to: number, { shortest, longest }: Limits, video = ''): void {
+  const span = Math.round((to - from) * 1e6) / 1e6; // without what a computer adds, as in 5.1 - 2.1
+  const what = video || `${from} to ${thousandths(to)} s are ${thousandths(span)} s`;
+  if (span > longest) throw new Error(`${what}, and Flow edits at most ${longest} s. Give a video_start and a video_end that are at most ${longest} s apart`);
+  if (span < shortest) throw new Error(`${what}, and Flow edits at least ${shortest} s. ${video ? 'Use a longer video' : `Give a video_start and a video_end that are at least ${shortest} s apart`}`);
+}
+
+/**
+ * Where the handles of the trim bar go for the seconds that were asked for. Flow's page shows the price of the seconds
+ * between the handles, and asks for the seconds between two whole frames. Those can be a whole second apart, such as for
+ * 8.99 s, so a side that was asked for can move by a frame to where both are the same.
+ */
+export function planCut(bar: Cut, { video_start, video_end }: Seconds, limits: Limits, rate: number): Plan {
+  const { length } = bar;
+  const video = `The video is ${thousandths(length)} s long`;
+  const from = video_start ?? 0;
+  if (from >= length) throw new Error(`${video}, and video_start is ${from}`);
+  if (video_end !== undefined && video_end > length + NEAR) throw new Error(`${video}, and video_end is ${video_end}`);
+  // Flow's own end is a little before the end of the video, and the server leaves it there
+  const last = length - bar.end <= SLACK && bar.end - from >= limits.shortest ? bar.end : length;
+  let to = Math.min(video_end ?? last, length);
+  if (video_end === undefined && to - from > limits.longest && to - from <= limits.longest + SLACK) to = from + limits.longest;
+  requireSpan(from, to, limits, video_start === undefined && video_end === undefined ? video : '');
+  const seconds = Math.floor(Math.round((to - from) * 1e6) / 1e6);
+  const [first, end] = [frameAt(from, rate), frameAt(to, rate)];
+  // The thousandths next to a frame, on the outer side: the seconds between the handles are then not less than between the frames
+  const outside = (frame: number, round: (value: number) => number) => round(Math.round((frame / rate) * 1e6) / 1000) / 1000;
+  const moves = (isAsked: boolean) => (isAsked ? [0, -1, 1] : [0]);
+  const [best] = moves(video_start !== undefined)
+    .flatMap((a) => moves(video_end !== undefined).map((b) => ({ a: first + a, b: end + b })))
+    .filter(({ a, b }) => a >= 0 && b <= frameAt(length, rate))
+    .flatMap(({ a, b }) => {
+      const off = thousandths(Math.max(Math.abs(a / rate - from), Math.abs(b / rate - to)));
+      // An end where Flow already has it needs no drag
+      const ends = [...(b === end && (to === bar.end || to === length) ? [to] : []), Math.min(outside(b, Math.ceil), length)];
+      return ends.map((end) => ({ start: outside(a, Math.floor), end, off }));
+    })
+    .filter(({ off, ...handles }) => off < NEAR && wholeSeconds(handles, rate) === seconds && shownSeconds(handles) === seconds)
+    .sort((one, other) => one.off - other.off);
+  if (!best) {
+    const before = Math.floor(((end - 1) / rate) * 100) / 100;
+    throw new Error(`The video ends at ${thousandths(to)} s. Flow's page would ask for ${seconds + 1} s of it and show the price of ${seconds} s. Give video_end ${before}, which is ${seconds} s for both`);
+  }
+  return { start: best.start, end: best.end, asked: { start: from, end: to }, seconds };
+}
+
+/** The least that the server leaves between the handles on their way. Flow lets them be 0.5 s apart, where one can cover the other. */
+const GAP = 2;
+
+/**
+ * The next handle to drag, and to where, or null when both are there. Flow keeps them at most `longest` apart, and stops a
+ * handle there. So the two go to a late part of a long video in turns.
+ */
+export function nextDrag({ start, end, length }: Cut, goal: { start: number; end: number }, longest: number): { side: 'start' | 'end'; to: number } | null {
+  const isOff = (a: number, b: number) => Math.abs(a - b) >= 0.0005; // Flow's page rounds to thousandths
+  const endTo = Math.min(Math.max(goal.end, start + GAP), start + longest);
+  if (isOff(end, endTo)) return { side: 'end', to: endTo === length ? length + NEAR : endTo }; // a little too far, as Flow stops it exactly at the end
+  const startTo = Math.max(Math.min(goal.start, end - GAP), end - longest);
+  return isOff(start, startTo) ? { side: 'start', to: startTo } : null;
+}
+
+/** An error when the handles don't stand where they have to, or where Flow would edit other whole seconds. */
+export function requireSet(bar: Cut, { asked, seconds }: Plan, rate: number): void {
+  const isNear = (a: number, b: number) => Math.abs(a - b) <= NEAR + 1e-6;
+  if (!isNear(bar.start, asked.start) || !isNear(bar.end, asked.end) || wholeSeconds(bar, rate) !== seconds || shownSeconds(bar) !== seconds)
+    throw new Error(
+      `Flow's trim bar stands at ${bar.start} to ${bar.end} s, not at ${asked.start} to ${thousandths(asked.end)} s, so the video was not attached. ` +
+        `Did someone use the window? If this happens every time, correct setCut in ${THIS_FILE}`,
+    );
+}
+
+/** Drags the handles of the trim bar to the part of the video that was asked for, and reads where they stand then. */
+async function setCut(page: Page, item: Item, seconds: Seconds, limits: Limits): Promise<Cut & { seconds: number }> {
+  const rate = item.rate!;
+  let cut = await readCut(page, item);
+  const plan = planCut(cut, seconds, limits, rate);
+  // A drag takes some 30 ms. The last one can be a try that someone's mouse has spoiled
+  for (const deadline = Date.now() + 10_000; Date.now() < deadline; ) {
+    const next = nextDrag(cut, plan, limits.longest);
+    if (!next) break;
+    await drag(page, item, next.side, next.to - cut[next.side]);
+    await sleep(50);
+    cut = await readCut(page, item);
+  }
+  requireSet(cut, plan, rate);
+  return { ...cut, seconds: plan.seconds };
+}
+
+/** Moves a handle of the trim bar by this many seconds. */
+async function drag(page: Page, item: Item, side: 'start' | 'end', seconds: number): Promise<void> {
+  const at = await trimBar(page, item).evaluate(
+    (bar, side) => {
+      const [handle, start, end] = [side, 'start', 'end'].map((side) => bar.querySelector(`.timeline-handle-${side}`)!);
+      const { left, right, top, bottom } = handle.getBoundingClientRect();
+      // Something else can lie over a part of the handle, such as the mark of what plays over the start
+      for (const y of [(top + bottom) / 2, top + 3, bottom - 3])
+        for (let x = right - 0.5; x > left; x--)
+          if (handle.contains(document.elementFromPoint(x, y))) {
+            const { width } = bar.querySelector('.timeline-trim-box')!.getBoundingClientRect();
+            return { x, y, perSecond: width / (Number(end.ariaValueNow) - Number(start.ariaValueNow)), window: innerWidth };
+          }
+      return null;
+    },
+    side,
+    { timeout: 2_000 },
+  );
+  if (!at || !(at.perSecond > 0)) throw new Error(`The server can't take the ${side} of the trim bar for ${JSON.stringify(item.title)}. Correct drag in ${THIS_FILE}`);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(Math.min(Math.max(at.x + seconds * at.perSecond, 1), at.window - 1), at.y);
+  } finally {
+    await page.mouse.up();
+  }
 }
 
 /** Lets only what reads leave the page: a GET, and Flow's question for the plan and the balance, which `readCredits` asks too. */
@@ -619,7 +759,7 @@ const NEEDS = { image: '1', imageFromReferences: '1,3', video: '1', videoFromFra
 export type Use = keyof typeof NEEDS;
 
 /** What was attached: the items, as their types decide the kind, and the part of the video that Flow edits, if there is one. */
-type InComposer = { start_frame?: string; references?: Item[] | null; cut?: Cut | null };
+type InComposer = { start_frame?: string; references?: Item[] | null; cut?: Cut & { seconds: number } | null };
 
 export const useOf = (type: Settings['type'], { start_frame, references }: InComposer): Use =>
   start_frame !== undefined ? 'videoFromFrame' : !references?.length ? type : hasVideo(references) ? 'edit' : `${type}FromReferences`;
@@ -726,7 +866,7 @@ export function readQuote(page: Page, labels: Labels, wanted: Wanted, prices: Pr
     const { popup, settings } = await readComposer(page, labels, cut ? wanted.model : undefined);
     requireSettings(settings, wanted);
     // The price of an edit is the one of its whole seconds, so they must be those of this video
-    if (cut && settings.length !== Math.floor(cut.end - cut.start))
+    if (cut && settings.length !== cut.seconds)
       throw new Error(`Flow shows ${settings.length} s for the edit, but its trim bar stood at ${cut.start} to ${cut.end} s`);
     return { total_credits: checkedTotal(popup.quote, totalsOf(prices, settings, useOf(settings.type, attached)), labels), ...settings, ...(cut && { edit: true as const, video_start: cut.start, video_end: cut.end }) };
   });
