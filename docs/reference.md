@@ -29,6 +29,18 @@ What each tool does exactly, and what happens when something goes wrong. To get 
    the account it used. `flow_wait` and a repeated `flow_generate` also name the one that made the click.
 4. Does its work.
 
+**What a client can read without calling.** Every argument has a description in the tool's schema. Every tool states
+the four MCP hints (`annotations`): `flow_status`, `flow_projects`, `flow_assets`, `flow_quote` and `flow_wait` only read.
+`flow_generate` is destructive, because it spends credits, and idempotent, because a key that was used before starts
+nothing. `flow_download` is destructive, because `overwrite` replaces a file. `flow_upload` is non-destructive and
+idempotent, because a repeat finds the item by its content and uploads nothing. `flow_project_create` is not idempotent:
+after a timeout, Flow can still finish the first request. `flow_stop` acts only on this computer.
+
+**Progress.** A client that sends a progress token with its call gets MCP progress notifications from `flow_wait`, after
+each round of looks (such as "1 of 2 jobs settled, 1 working"), and from `flow_upload`, when the upload's state or percent
+moves and at least every 5 s while it follows the upload. The number grows with each notification: the rounds of
+`flow_wait`, the seconds of the `flow_upload` call. The answers themselves don't change, and still come after at most 50 s.
+
 An error says what failed, and that this call spent no credits. With a key that was used before, `flow_generate` also says
 that the earlier click can have spent its price. If the error happened on the page, it also gives the path of a
 screenshot, or says why there is none. The screenshots are in the `screenshots` folder of the home
@@ -158,17 +170,6 @@ They have the prompts and the account, and nothing deletes them.
 something by hand at the same moment, and when an output that costs credits failed. `flow_download` gives what one output
 has cost, and it is `unknown` in the same cases, also for an output that was made when another one of its click failed.
 
-**What a client can read without calling.** Every argument has a description in the tool's schema. Every tool states
-the four MCP hints (`annotations`): `flow_status`, `flow_projects`, `flow_assets`, `flow_quote` and `flow_wait` only read.
-`flow_generate` is destructive, because it spends credits, and idempotent, because a key that was used before starts
-nothing. `flow_download` is destructive, because `overwrite` replaces a file. `flow_project_create` is not idempotent:
-after a timeout, Flow can still finish the first request. `flow_stop` acts only on this computer.
-
-**Progress.** A client that sends a progress token with its call gets MCP progress notifications from `flow_wait`, after
-each round of looks (such as "1 of 2 jobs settled, 1 working"), and from `flow_upload`, when the upload's state or percent
-moves and at least every 5 s while it follows the upload. The number grows with each notification: the rounds of
-`flow_wait`, the seconds of the `flow_upload` call. The answers themselves don't change, and still come after at most 50 s.
-
 `flow_wait` takes the job ids and looks in the project, about every 10 s, until all of them are settled or 50 s are over.
 While `all_settled` is `false`, call it again with the jobs that are `working` or `unknown`. It knows every job of this home
 folder, also after a restart.
@@ -198,7 +199,7 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
   Then it fails with an error that
   says who has the tab, such as "setup is waiting for the sign-in". `browser:status` first shows whether the
   browser runs, and waits only 5 seconds to read the account.
-- A call with arguments that are wrong whatever Flow shows, such as an id that is not one of a project, or a
+- A call with arguments that are wrong whatever Flow shows, such as an id that can't be a project's id, or a
   `start_frame` for an image, fails at once and doesn't wait for the tab.
 - When a process ends or is killed, its turn ends with it. The turn is a lock on the file `tab.lock` in the home
   folder. Don't delete that file while something runs. Another home has its own tab and its own lock. On Windows nobody
@@ -209,9 +210,9 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
   Windows there are no signals between processes: a client that doesn't close the connection ends the server at once.
 - A call that has had the tab for 40 seconds fails and closes the browser, so one that hangs doesn't block
   everything. The next call starts it again. `flow_generate` clicks only when at least 10 s of that time are left,
-  and otherwise starts nothing. It waits for Flow's answer to the click only as long as fits in the time. Once the page
-  has answered, the steps after the click (the balance, and the composer's settings put back) get 40 s again; on a slow
-  late click that can finish after a client's 60 s timeout, and calling again with the same key then gets the result.
+  and otherwise starts nothing. It waits for Flow's answer to the click only as long as fits in the time. Once the click
+  settles, the steps after it (the balance, and the composer's settings put back) get 40 s again; on a slow late click
+  that can finish after a client's 60 s timeout, and calling again with the same key then gets the result.
 - After one session calls `flow_stop`, the next call of another session starts the browser again.
 
 ## Without a window

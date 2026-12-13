@@ -131,7 +131,8 @@ type Look = { until: number; pause: number; signal: AbortSignal; each?: () => vo
 /**
  * Asks Flow for the project again every `pause` ms until `find` finds something in it, or until the time `until`. It
  * doesn't load the page for that, which would load all of Flow each time. `each` runs before each pause. An answer
- * shows that the page still works, so it starts the tab's time limit again. Gives up at once when `signal` aborts.
+ * shows that the page still works, so it starts the tab's time limit again. Gives up at once during a pause when
+ * `signal` aborts; a refresh already in flight runs until it finishes or times out.
  */
 export async function lookAgain<T>(
   { page, extend }: Pick<FlowTab, 'page' | 'extend'>,
