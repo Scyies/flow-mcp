@@ -8,21 +8,21 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { onlyGet, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
+import { onlyGet, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
 const THIS_FILE = 'src/generate.ts';
 
-/** Flow's requests that start a generation, by the names of the procedures that they call. */
-const START = { image: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
+/** Flow's requests that start a generation of each kind, by the names of the procedures that they call. */
+const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
 /** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in the picker for a start frame. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
 /** The numbers that these settings have in Flow's request. Flow has more ratios: one that isn't here is not checked there. */
 const NUMBERS: Record<Settings['type'], { ratio: Record<string, number>; resolution: Record<string, number> }> = {
   image: { ratio: { '1:1': 1, '9:16': 2, '16:9': 3 }, resolution: { '1k': 1, '2k': 2 } },
-  video: { ratio: { '9:16': 1, '16:9': 2 }, resolution: {} }, // the name of the model has the resolution and the length
+  video: { ratio: { '9:16': 1, '16:9': 2 }, resolution: RESOLUTIONS },
 };
 
 export type GenerateArgs = Omit<Asked, 'resolution' | 'length'> & { resolution?: string; length?: number; max_credits: number; key: string };
@@ -175,6 +175,7 @@ type Guard = Armed | { state: 'stopped'; reason: string };
 /** The one generation that may leave the page, and what became of its request. */
 type Armed = {
   id: string;
+  use: Use;
   procedure: string;
   type: Settings['type'];
   project: string;
@@ -195,11 +196,11 @@ type Armed = {
 
 /** From here on the page lets this one generation out. */
 async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame, references }: Asked, { quote, prices }: Quoted): Promise<void> {
-  const models = usesOf(prices, quote, useOf({ start_frame: frame, references })).filter(({ total }) => total === quote.total_credits).map((use) => use.id);
-  const resolutions = type === 'video' && references ? RESOLUTIONS : NUMBERS[type].resolution;
-  const numbers = { ratio: NUMBERS[type].ratio[quote.ratio], resolution: resolutions[quote.resolution?.toLowerCase() ?? ''] };
-  const procedure = START[frame ? 'videoFromFrame' : type === 'video' && references ? 'videoFromReferences' : type];
-  const armed: Armed = { id, procedure, type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
+  const use = useOf(type, { start_frame: frame, references });
+  const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
+  const { ratio, resolution } = NUMBERS[type];
+  const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
+  const armed: Armed = { id, use, procedure: START[use], type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
   await page.evaluate((armed) => void ((window as any).flowGeneration = armed), armed);
 }
 
@@ -248,7 +249,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
  * Checks Flow's request for a generation against what was asked for, and puts our id in the place of the page's own. Runs
  * in the page, so it can use nothing from this file. An error stops the request.
  */
-export function claim(body: string, { id, type, project, prompt, count, models, frame, references, ratio, resolution }: Omit<Armed, 'procedure' | 'state'>): string {
+export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, ratio, resolution }: Omit<Armed, 'state'>): string {
   const must = (is: boolean, what: string) => {
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
@@ -260,8 +261,9 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
   const request = JSON.parse(calls[0][0][1]);
   const outputs: any[] = request[0];
   const isImage = type === 'image';
-  const isReferencedVideo = !isImage && references !== undefined;
-  must(!isReferencedVideo || calls[0][0][0] === 'MZZa6b', 'another procedure');
+  const isReferencedVideo = use === 'videoFromReferences';
+  const [ratioAt, modelAt] = isImage ? [4, 5] : isReferencedVideo ? [3, 2] : [2, 1];
+  must(calls[0][0][0] === procedure, 'another procedure');
   must(!isReferencedVideo || request.length === 3, `${request.length} fields, not 3`);
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
   for (const output of outputs) {
@@ -271,7 +273,7 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
     if (isReferencedVideo) {
-      must(same(output[1], references.map((id) => [null, id])), `the pictures ${JSON.stringify(output[1])}, which are not those that were asked for`);
+      must(same(output[1], references?.map((id) => [null, id])), `the pictures ${JSON.stringify(output[1])}, which are not those that were asked for`);
       // 5 has two ids of Flow's page, and 7 would have the voices. The resolution is last, and Flow leaves it out for 720p (1)
       const ids = output[5];
       must(ids?.length === 6 && ids.every((value: unknown, i: number) => (i < 4 ? value === null : isId(value))), 'something attached to the prompt');
@@ -283,10 +285,11 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     }
     must(!frame || output[4]?.[1] === frame, `the picture ${output[4]?.[1]}, which is not the one that was asked for`);
     must(!frame || [2, 3, 4].every((i) => output[4][i] === null), 'a second picture');
-    const model = output[isImage ? 5 : isReferencedVideo ? 2 : 1];
+    const model = output[modelAt];
     must(models.includes(model), `the model ${model}, which is not the one of the quote (${models})`);
-    must(ratio === undefined || output[isImage ? 4 : isReferencedVideo ? 3 : 2] === ratio, 'another ratio');
-    must(isReferencedVideo || resolution === undefined || output[17] === resolution, 'another resolution');
+    must(ratio === undefined || output[ratioAt] === ratio, 'another ratio');
+    // For another video, only the name of the model is checked: it has the resolution and the length
+    must(!isImage || resolution === undefined || output[17] === resolution, 'another resolution');
   }
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');
   const ids = request.at(-1);

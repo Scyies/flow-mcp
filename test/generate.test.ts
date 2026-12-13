@@ -25,11 +25,11 @@ const sent = (text: string) => JSON.parse(JSON.parse(new URLSearchParams(text).g
 // Real, from 2026-12-12: the picture, and its crop
 const framed = (media: unknown = own, last: unknown = null): unknown[] => [[null, null, [[[prompt]]]], 'veo_i2v_lite', 1, null, [null, media, last, null, null, [null, null, 1, 1]], [null, null, null, null, 'A', 'B']];
 const framedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'eb1hJf');
-const aVideoLike = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'] };
-const aFramedVideo = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'], frame: own };
+const aFramedVideo = { id, use: 'videoFromFrame' as const, procedure: 'eb1hJf', type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'], frame: own };
 
-const anImage = { id, type: 'image' as const, project, prompt, count: 1, models: ['BELUGA'] };
-const aVideo = { id, type: 'video' as const, project, prompt, count: 1, models: ['veo_lite'] };
+const anImage = { id, use: 'image' as const, procedure: 'Z9cAtf', type: 'image' as const, project, prompt, count: 1, models: ['BELUGA'] };
+const aVideoLike = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'] };
+const aVideo = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt, count: 1, models: ['veo_lite'] };
 
 test('lets the generation out that was asked for, with our id and nothing else changed', () => {
   assert.deepEqual(sent(claim(images(image()), anImage)), [[image()], null, where, [id]]);
@@ -43,7 +43,7 @@ test('lets the generation out that was asked for, with our id and nothing else c
 
 // Real, from 2026-12-12: two references
 const withPictures = (...ids: string[]) => image().map((value, at) => (at === 2 ? ids.map((id) => [id, null, null, null, 1]) : value));
-const aReferenced = { ...anImage, references: [own, id] };
+const aReferenced = { ...anImage, use: 'imageFromReferences' as const, references: [own, id] };
 
 test('lets an image out with the references that were asked for', () => {
   assert.deepEqual(sent(claim(images(withPictures(own, id)), aReferenced))[0], [withPictures(own, id)]);
@@ -55,7 +55,7 @@ const referencedVideo = (...pictures: string[]): unknown[] => [
   [null, null, null, null, id, own], null, null, null, null, null, [4],
 ];
 const referencedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'MZZa6b');
-const aReferencedVideo = { ...aVideo, models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, resolution: 4, references: [own, id, project] };
+const aReferencedVideo = { ...aVideo, use: 'videoFromReferences' as const, procedure: 'MZZa6b', models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, resolution: 4, references: [own, id, project] };
 const withOnePicture = { ...aReferencedVideo, references: [own] };
 
 test('lets pictures to video out with exactly the pictures in their order and our job id', () => {
@@ -69,9 +69,19 @@ test('lets pictures to video out with exactly the pictures in their order and ou
   claim(referencedVideos(output, output), { ...aReferencedVideo, count: 2 });
 });
 
-test('a pictures-to-video body cannot call another procedure', () => {
-  const text = body([[referencedVideo(own, id, project)], where, [own, 2]], 'jIps6');
-  assert.throws(() => claim(text, aReferencedVideo), /another procedure/);
+test('a generation can call only the procedure that was armed for it', () => {
+  for (const [output, asked] of [
+    [[[image()], null, where, [own]], anImage],
+    [[[withPictures(own, id)], null, where, [own]], aReferenced],
+    [[[video()], where, [own, 2]], aVideo],
+    [[[framed()], where, [own, 2]], aFramedVideo],
+    [[[referencedVideo(own, id, project)], where, [own, 2]], aReferencedVideo],
+  ] as const) {
+    claim(body([...output], asked.procedure), asked);
+    assert.throws(() => claim(body([...output], 'jIps6'), asked), /another procedure/, asked.use);
+    // Only START in src/generate.ts has the names, so a new one is corrected in one place
+    claim(body([...output], 'newName'), { ...asked, procedure: 'newName' });
+  }
 });
 
 // The voice field is from 03-voices.txt. An attached video has more fields than a picture.
@@ -131,9 +141,9 @@ for (const [name, text, asked, problem] of [
   ['a video with a start frame', videos(video([['a-picture'], null, [[[prompt]]]])), aVideo, /another prompt/],
   ['a video with something in another field', videos([...video().slice(0, 3), ['a-picture'], null]), aVideo, /something attached/],
   ['another first frame', framedVideos(framed(id)), aFramedVideo, /the picture 123E4567-E89B-42D3-A456-426614174004.*not the one/],
-  ['no first frame', videos(video(undefined, 'veo_i2v_lite')), aFramedVideo, /the picture null/],
+  ['no first frame', body([[video(undefined, 'veo_i2v_lite')], where, [own, 2]], 'eb1hJf'), aFramedVideo, /the picture null/],
   ['a last frame too', framedVideos(framed(own, id)), aFramedVideo, /a second picture/],
-  ['a first frame that nobody asked for', framedVideos(framed()), aVideoLike, /something attached/],
+  ['a first frame that nobody asked for', body([[framed()], where, [own, 2]], 'YhhmEf'), aVideoLike, /something attached/],
   ['a video of another length', videos(video(undefined, 'omni_15s')), aVideo, /the model omni_15s/],
   ['a video with more outputs', videos(video(), video()), aVideo, /2 outputs, not 1/],
   ['a video in another project', videos(video()), { ...aVideo, project: own }, /another project/],
@@ -145,7 +155,7 @@ for (const [name, text, asked, problem] of [
 /** Flow's page with the watcher in it. Gives what the page sends, and what really leaves. */
 const pageWith = (t: TestContext, armed?: object) => {
   const left: string[] = [];
-  const page: any = { flowGeneration: armed && { ...anImage, procedure: 'Z9cAtf', state: 'ready', ...armed } };
+  const page: any = { flowGeneration: armed && { ...anImage, state: 'ready', ...armed } };
   page.fetch = async (...args: [Request]) => {
     const request = new Request(...args);
     left.push(`${new URL(request.url).search || new URL(request.url).pathname} ${request.method === 'POST' ? await request.text() : ''}`);
@@ -407,7 +417,7 @@ function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, 
   };
   let extended = 0;
   const tab = { page, labels: { composer: { generate: 'Gerar' } }, account: 'one@example.com', left, extend: () => void extended++ } as never;
-  const arm = () => void (window.flowGeneration = { ...anImage, procedure: 'Z9cAtf', state: 'ready' });
+  const arm = () => void (window.flowGeneration = { ...anImage, state: 'ready' });
   return { tab, page: page as never, window, sent, send, arm, extended: () => extended, media };
 }
 

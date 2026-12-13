@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, useOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -240,8 +240,16 @@ test("takes the plan from Flow's answer about the account, and 0 or none for the
   assert.equal(await planIn([9]), 1);
 });
 
+test('each kind of generation has its own name', () => {
+  assert.equal(useOf('image', {}), 'image');
+  assert.equal(useOf('image', { references: ['a'] }), 'imageFromReferences');
+  assert.equal(useOf('video', {}), 'video');
+  assert.equal(useOf('video', { start_frame: 'a' }), 'videoFromFrame');
+  assert.equal(useOf('video', { references: ['a'] }), 'videoFromReferences');
+});
+
 test('a video with a first frame has its own price in the list', () => {
-  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, 'frame'), [99]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, 'videoFromFrame'), [99]);
 });
 
 // HTrJv, 2026-12-13: pictures to video, alongside text-only and first-frame prices.
@@ -259,13 +267,13 @@ const videoPrices: Prices = { models: [[null, null, null, [], [
 
 test('pictures to video use their own prices and reference limits from Flow', () => {
   const settings = { ...omniSettings, resolution: '360p', length: 3, count: 1 };
-  assert.deepEqual(totalsOf(videoPrices, settings, 'references'), [3]);
-  assert.deepEqual(totalsOf(videoPrices, { ...settings, count: 2 }, 'references'), [6]);
-  assert.deepEqual(totalsOf(videoPrices, { ...settings, resolution: '720p' }, 'references'), [9]);
+  assert.deepEqual(totalsOf(videoPrices, settings, 'videoFromReferences'), [3]);
+  assert.deepEqual(totalsOf(videoPrices, { ...settings, count: 2 }, 'videoFromReferences'), [6]);
+  assert.deepEqual(totalsOf(videoPrices, { ...settings, resolution: '720p' }, 'videoFromReferences'), [9]);
   requireRoom(videoPrices, settings, 10);
   assert.throws(() => requireRoom(videoPrices, settings, 11), /at most 10 references.*not 11/);
   const veo = { ...omniSettings, model: 'Veo 3.1 - Lite', count: 1 };
-  assert.deepEqual(totalsOf(videoPrices, veo, 'references'), [10]);
+  assert.deepEqual(totalsOf(videoPrices, veo, 'videoFromReferences'), [10]);
   requireRoom(videoPrices, veo, 3);
   assert.throws(() => requireRoom(videoPrices, veo, 4), /at most 3 references.*not 4/);
   // Changed price list: a text price must never stand in for a missing reference price.
