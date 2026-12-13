@@ -63,8 +63,7 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
             throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
         const total = quoted.quote.total_credits;
         if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-        await tab.page.unroute('**/*', onlyGet);
-        const credits = await readCredits(tab.page);
+        const credits = await release(tab.page);
         if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
         // A person can click in the window too. So the guard and the record are there before the prompt is
         const job = randomUUID().toUpperCase(); // as Flow's page writes its own
@@ -156,6 +155,12 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
   const box = page.locator('flow-prompt-box [role=textbox]');
   await (await shown(box, 'the prompt box', THIS_FILE)).click({ timeout: 10_000 });
   await page.keyboard.insertText(prompt); // in one piece: Enter would start the generation
+}
+
+/** Takes away the routes that let only a GET leave the page while the composer was set, and reads the balance. */
+export async function release(page: Page): Promise<number> {
+  await page.unroute('**/*', onlyGet);
+  return readCredits(page);
 }
 
 /** The one generation that may leave the page, and what became of its request. */
@@ -271,7 +276,7 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
 type Outcome = { state: 'stopped'; reason: string } | { state: 'clicked'; reason?: string } | { state: 'refused'; reason: string } | { state: 'submitted'; media_ids: string[] };
 
 /** Types the prompt, clicks once, and waits for Flow's answer. After the click `signal` changes nothing. `stopped` only when the page has sent nothing, and can't any more. */
-async function click({ page, labels, account }: FlowTab, prompt: string, signal: AbortSignal): Promise<Outcome> {
+export async function click({ page, labels, account }: Pick<FlowTab, 'page' | 'labels' | 'account'>, prompt: string, signal: AbortSignal): Promise<Outcome> {
   const look = () => page.evaluate(() => (window as any).flowGeneration as Armed);
   /** From here on the page lets nothing out, unless the request has left already. */
   const stop = (reason: string) =>
