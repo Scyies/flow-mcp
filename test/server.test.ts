@@ -101,7 +101,7 @@ test('flow_quote needs a project, a type and a count, and knows its other argume
   const { tools } = await client.listTools();
   const { inputSchema } = tools.find((tool) => tool.name === 'flow_quote')!;
   assert.deepEqual(inputSchema.required, ['project', 'type', 'count']);
-  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'count']);
+  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'references', 'count']);
   const args = { project: '123e4567-e89b-12d3-a456-426614174000', type: 'video', count: 2 };
   assert.match(await failure('flow_quote', args), /not installed/);
   assert.match(await failure('flow_quote', { ...args, count: undefined }), /^Wrong arguments for flow_quote: .*\n.*at count/);

@@ -5,9 +5,9 @@ import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, rea
 import { join } from 'node:path';
 import type { Output } from './assets.ts';
 import type { FlowConfig } from './config.ts';
-import type { Settings } from './quote.ts';
+import type { Attached, Settings } from './quote.ts';
 
-export type Asked = { project: string; prompt: string; start_frame?: string } & Settings;
+export type Asked = { project: string; prompt: string } & Attached & Settings;
 
 export type Generation = {
   key: string;

@@ -13,7 +13,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this Mac, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
-| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video) and `start_frame` (for a video) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. |
+| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video) and `references` (for an image) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. |
 | `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
@@ -76,10 +76,11 @@ file as from Flow's own menu entry "Original size" ("Tamanho original"). It neve
   and `note` says why.
 
 **Quoting.** `flow_quote` sets the composer, the part of the project page where a person sets up a generation, reads what
-Flow then shows, and puts the earlier settings back. It takes about 6 s.
+Flow then shows, and puts the earlier settings back. It takes about 6 s, and longer with
+pictures: 13 s with 14 references, but up to the limit of 40 s while the Mac is very busy.
 
-- `total_credits` is Flow's price of all outputs together. Don't multiply it. It is for a prompt of text, with `start_frame` if
-  you gave one, and the same for every project.
+- `total_credits` is Flow's price of all outputs together. Don't multiply it. It is for a prompt of text, with `start_frame` or
+  `references` if you gave them, and the same for every project.
 - `count`, like the other settings in the answer, is what Flow highlights, not what you asked for. If the two differ, the
   call is an error.
 - What you leave out stays as the composer has it, or becomes what Flow picks when the rest doesn't allow it: for example,
@@ -131,11 +132,15 @@ was lost. Two files with the same name but another content get two items.
 - Every setting in the composer is the one that was asked for, and the price is not above `max_credits`. `0` allows only
   what is free.
 - The request that the click sends has this prompt, project, number of outputs and the model that the price belongs to, and
-  nothing attached but the start frame that was asked for. The page checks that itself just before the request leaves. Meanwhile it stops every other request
+  nothing attached but the start frame or the references that were asked for. The page checks that itself just before the request leaves. Meanwhile it stops every other request
   that isn't known to be harmless, so Flow's agent can't get the prompt either.
 
 `start_frame` is the media id of a picture in the project, for example from `flow_upload`. The video begins with it. The
 page checks before the request leaves that this picture is in it, and no other.
+
+`references` are the media ids of pictures in the project that an image is made after, such as a person and a product that
+must stay the same. Flow gets them in this order, and the same check covers them. How many it takes depends on the model. More
+is an error that says how many.
 
 `key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. When a call
 fails or times out, call again with the same key and the same arguments: it looks in the project for what the first call has

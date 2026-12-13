@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -136,9 +136,9 @@ test('finds an option as Flow writes it in each language', () => {
   assert.ok(isOption('Veo 3.1 - Lite', 'model', 'veo 3.1 lite', english) && isOption('9:16', 'ratio', '9:16', english));
 });
 
-// Cut from Flow's own price list. A use is [key, , , , prices by plan, , , needs of a video, needs of an image, ..., seconds, ..., resolution]
-const use = (prices: unknown, { video = null as unknown, image = null as unknown, length = null as number | null, resolution = null as unknown } = {}) =>
-  Object.assign(Array(24).fill(null), { 0: 'key', 4: prices, 7: video, 8: image, 16: length, 23: resolution });
+// Cut from Flow's own price list. A use is [key, , , , prices by plan, , , needs of a video, needs of an image, most references, ..., seconds, ..., resolution]
+const use = (prices: unknown, { video = null as unknown, image = null as unknown, most = null as number | null, length = null as number | null, resolution = null as unknown } = {}) =>
+  Object.assign(Array(24).fill(null), { 0: 'key', 4: prices, 7: video, 8: image, 9: most, 16: length, 23: resolution });
 const all = (credits: number) => [1, 2, 3].map((plan) => [plan, [[null, credits]]]);
 const onlyText = [[[[1]]]];
 const models = [[null, null, null, [], [
@@ -152,7 +152,10 @@ const models = [[null, null, null, [], [
     use([[1, [[null, 10]]], [2, [[null, 10]]], [3, [[null, 5]]]], { video: onlyText, length: 8, resolution: [[1]] }),
     use([[1, [null, []]], [2, [null, []]], [3, [[null, 5]]]], { video: onlyText, length: 4, resolution: [[1]] }),
   ]],
-], [['🍌 Nano Banana 3', [use(all(0), { image: [[[[1]], [[1, 4]]]] })]]]]];
+], [
+  ['🍌 Nano Banana 3', [use(all(0), { image: [[[[1]], [[1, 4]], [[1, 3]]]], most: 14 })]],
+  ['🍌 Nano Banana 2.1', [use(all(0), { image: [[[[1]], [[1, 3]]]], most: 10 })]],
+]]];
 
 test("finds the total of these settings in Flow's price list", () => {
   assert.deepEqual(totalsOf({ models, plan: 2 }, omniSettings), [48]);
@@ -238,14 +241,55 @@ test("takes the plan from Flow's answer about the account, and 0 or none for the
 });
 
 test('a video with a first frame has its own price in the list', () => {
-  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, true), [99]);
+  assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, 'frame'), [99]);
 });
 
-test('finds a picture by its place among those with the same title, and takes nothing else for a first frame', () => {
-  const item = (media_id: string, title: string, type = 'image', state = 'success') => ({ media_id, title, type, state });
-  const items = [item('a', 'cup'), item('b', 'cup', 'video'), item('c', 'cup', 'image', 'failed'), item('d', 'cup'), item('e', 'a  pot ')];
-  assert.deepEqual(pictureFor(items, 'd', { type: 'video' }), { title: 'cup', place: 1 });
-  assert.deepEqual(pictureFor(items, 'e', { type: 'video' }), { title: 'a pot', place: 0 });
-  for (const id of ['b', 'c', 'x']) assert.throws(() => pictureFor(items, id, { type: 'video' }), /no finished picture/);
-  assert.throws(() => pictureFor(items, 'a', { type: 'image' }), /Only a video/);
+test("takes as many references as Flow's list says for the model", () => {
+  const prices = { models, plan: 2 };
+  const settings = settingsOf(image, labels);
+  requireRoom(prices, settings, 14);
+  assert.throws(() => requireRoom(prices, settings, 15), /at most 14 references for 🍌 Nano Banana 3, not 15/);
+  requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 10);
+  assert.throws(() => requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 11), /at most 10 references/);
+  const unknown = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: [[[[1, 3]]]] })]]]]];
+  assert.throws(() => requireRoom({ models: unknown, plan: 2 }, settings, 1), /price list in a new way.*src\/quote\.ts/);
+});
+
+// A project as Flow sends it, with outputs of one click: the same title, and the same moment
+const now = Math.floor(Date.now() / 1000);
+const inProject = [
+  ['a', 'cup', 6, 3],
+  ['b', 'cup', 7, 3],
+  ['c', 'cup', 6, 4],
+  ['d', 'cup', 6, 3],
+  ['e', 'a  pot\u202f1', 6, 3],
+] as const;
+const content = [
+  null,
+  inProject.map(([id, title]) => [`workflow-${id}`, null, null, [title, [now, 1], null, null, id, null, [now, 1]], 'p']),
+  inProject.map(([id, , field, state]) => {
+    const facts = [[now, 1], 'a prompt', null, null, null, `https://lh3.googleusercontent.com/asb/thumbnail_of-${id}`, null, null, [state]];
+    return Object.assign(Array(8).fill(null), { 0: id, 5: facts, [field]: [[null, 1]] });
+  }),
+];
+
+test('a first frame is a finished picture of the project, and only a video has one', () => {
+  assert.deepEqual(pictureFor(content, 'd', { type: 'video' }), { title: 'cup', thumbnail: 'thumbnail_of-d' });
+  // Flow's search finds only the title exactly as it is, such as with the narrow space in the name of a screenshot
+  assert.deepEqual(pictureFor(content, 'e', { type: 'video' }), { title: 'a  pot\u202f1', thumbnail: 'thumbnail_of-e' });
+  for (const id of ['b', 'c', 'x']) assert.throws(() => pictureFor(content, id, { type: 'video' }), /no finished picture/);
+  assert.throws(() => pictureFor(content, 'a', { type: 'image' }), /Only a video/);
+});
+
+test('references are finished pictures of the project in the order that was asked for, each once, and only for an image', () => {
+  assert.deepEqual(referencesFor(content, ['d', 'a'], { type: 'image' }).map(({ thumbnail }) => thumbnail), ['thumbnail_of-d', 'thumbnail_of-a']);
+  assert.throws(() => referencesFor(content, ['a', 'a'], { type: 'image' }), /twice/);
+  assert.throws(() => referencesFor(content, ['a', 'x'], { type: 'image' }), /no finished picture/);
+  assert.throws(() => referencesFor(content, ['a'], { type: 'video' }), /Only an image/);
+});
+
+test('a picture without a thumbnail that the server can read is an error', () => {
+  const broken = structuredClone(content) as any;
+  broken[2][0][5][5] = 'https://flow.google.com/elsewhere/x';
+  assert.throws(() => pictureFor(broken, 'a', { type: 'video' }), /new way.*src\/assets\.ts/);
 });
