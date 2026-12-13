@@ -608,6 +608,7 @@ for (const [name, options, limits, problem] of [
   ['another account in the window', { account: () => 'two@example.com' }, {}, /account changed during the call/],
   ['too little time for the click', { left: () => 9_000 }, {}, /Too little of the call's time/],
   ['a client that gave up', {}, { client: AbortSignal.abort() }, /^The call or the session ended before the click/],
+  ['a part that cannot be typed', { typed: ({ empty }: Person) => (empty(), Promise.reject(new Error('no box'))) }, {}, /^no box\. Nothing was started/],
   ['a price list in another form', {}, { quoted: { ...quotedAt(0), prices: { plan: 1, models: [] } } }, /price list in a new way/],
   ["a person's click that emptied the box", { typed: ({ empty }: Person) => empty(), tried: () => assert.fail('went on') }, {}, /prompt box was emptied.*used the window.*typed before is gone/],
   ["a person's click after the prompt was typed", { balance: ({ empty }: Person) => empty(), tried: () => Promise.reject(new Error('disabled')) }, {}, /prompt box was emptied.*used the window.*can't be clicked/],

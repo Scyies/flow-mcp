@@ -193,7 +193,8 @@ async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal:
     await hold(page);
     while (typed < parts.length) {
       requireTime(tab, signal);
-      await typePart(tab, parts, typed++, pictures);
+      await typePart(tab, parts, typed, pictures);
+      typed++;
       if (await isEmptied()) throw new Error('What was typed before is gone');
     }
     const credits = await readCredits(page);
