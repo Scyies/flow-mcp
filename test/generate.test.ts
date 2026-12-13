@@ -432,9 +432,10 @@ test("takes the media ids from Flow's answer", () => {
   assert.deepEqual(outcomeOf(forVideo, 'YhhmEf'), { state: 'submitted', media_ids: media });
 });
 test("takes the media ids of an edit from where another video has them, and settles nothing with any other", () => {
-  const made = [['123e4567-e89b-12d3-a456-426614174002', project, own]];
+  // Real, from 2026-12-13: the item has the job id, and the facts of the new medium have the video that was edited
+  const made = [['123e4567-e89b-12d3-a456-426614174002', project, 'item', null, null, [[1], prompt, null, null, null, null, [null, [null, null, [[null, null, null, own]]]]]]];
   const of = (content: unknown) => outcomeOf(answer(['wrb.fr', 'jIps6', JSON.stringify(content)]), 'jIps6');
-  assert.deepEqual(of([null, 500, [[own]], made]), { state: 'submitted', media_ids: [made[0][0]] });
+  assert.deepEqual(of([null, 801, [['item', null, null, ['Replace', [1], null, null, made[0][0], id]]], made]), { state: 'submitted', media_ids: [made[0][0]] });
   // In any other place it can be the video that was edited. The job id finds the edit without it
   for (const other of [[made, []], [null, 500, made], [null, 500, [], []], { made }, [null, made]]) assert.deepEqual(of(other), { state: 'clicked' }, JSON.stringify(other));
 });
@@ -614,7 +615,7 @@ function flowTab({ left = () => 40_000, account = () => 'one@example.com', evalu
   const answers: Record<string, string> = {
     nzlxg: answer(['wrb.fr', 'nzlxg', '[845]']),
     Z9cAtf: answer(['wrb.fr', 'Z9cAtf', JSON.stringify([[[media, project]], []])]),
-    jIps6: answer(['wrb.fr', 'jIps6', JSON.stringify([null, 842, [], [[media, project]]])]), // as for another video: never recorded
+    jIps6: answer(['wrb.fr', 'jIps6', JSON.stringify([null, 842, [], [[media, project]]])]), // as for another video
   };
   let isRouted = true;
   let text = '';
