@@ -100,6 +100,8 @@ for (const [name, output, asked, problem] of [
   ['a voice in the place of the ids', referencedVideo(own, id, project).with(5, [['charon']]), aReferencedVideo, /something attached/],
   ['a voice next to the ids', referencedVideo(own, id, project).with(5, [['charon'], null, null, null, id, own]), aReferencedVideo, /something attached/],
   ['a video after the ids', referencedVideo(own, id, project).with(5, [null, null, null, null, id, own, [null, own, 0, 90]]), aReferencedVideo, /something attached/],
+  ['a voice in the place of one id', referencedVideo(own, id, project).with(5, [null, null, null, null, ['charon'], own]), aReferencedVideo, /something attached/],
+  ['an attachment between the ratio and the ids', referencedVideo(own, id, project).with(4, [['unasked']]), aReferencedVideo, /something attached/],
   ['no ids', referencedVideo(own, id, project).with(5, null), aReferencedVideo, /something attached/],
   ['another resolution', referencedVideo(own, id, project).with(11, [1]), aReferencedVideo, /another resolution/],
   ['no resolution at 360p', referencedVideo(own, id, project).slice(0, 6), aReferencedVideo, /another resolution/],

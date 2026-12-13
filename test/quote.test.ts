@@ -240,6 +240,16 @@ test("takes the plan from Flow's answer about the account, and 0 or none for the
   assert.equal(await planIn([9]), 1);
 });
 
+test('a quote with references counts only at the price with references', async () => {
+  const page = { evaluate: async () => omni, isClosed: () => true } as never;
+  const prices = { models: [[null, null, null, [], [['Omni 1.2 Flash', [
+    use(all(24), { video: [[[[1, 6]]]], length: 8, resolution: [[1]] }),
+    use(all(99), { video: onlyText, length: 8, resolution: [[1]] }),
+  ]]], []]], plan: 2 };
+  assert.equal((await readQuote(page, labels, {}, prices, { references: ['a'] })).total_credits, 48);
+  await assert.rejects(readQuote(page, labels, {}, prices), /these settings cost 198/);
+});
+
 test('each kind of generation has its own name', () => {
   assert.equal(useOf('image', {}), 'image');
   assert.equal(useOf('image', { references: ['a'] }), 'imageFromReferences');

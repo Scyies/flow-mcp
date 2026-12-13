@@ -560,7 +560,7 @@ export function usesOf({ models, plan }: Prices, { type, model, resolution, leng
 
 /** Flow lets a person attach more references than the model takes, and leaves out the rest without a word. */
 export function requireRoom(prices: Prices, settings: Settings, count: number): void {
-  const uses = usesOf(prices, settings, useOf(settings.type, { references: [] }));
+  const uses = usesOf(prices, settings, `${settings.type}FromReferences`);
   if (!uses.length) {
     // A model can take them with another length or resolution only
     const { type, model, resolution, length } = settings;
