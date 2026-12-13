@@ -163,10 +163,14 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
  * loads again after an error.
  */
 export async function release(page: Page): Promise<number> {
-  await page.evaluate(() => void ((window as any).flowGeneration = { state: 'stopped', reason: 'No generation is armed yet' }));
+  const held: Guard = { state: 'stopped', reason: 'No generation is armed yet' };
+  await page.evaluate((held) => void ((window as any).flowGeneration = held), held);
   await page.unroute('**/*', onlyGet);
   return readCredits(page);
 }
+
+/** What the page's watcher holds: a generation that may leave, or a hold before one is armed. */
+type Guard = Armed | { state: 'stopped'; reason: string };
 
 /** The one generation that may leave the page, and what became of its request. */
 type Armed = {
@@ -207,7 +211,7 @@ async function arm(page: Page, id: string, { type, project, prompt, count, start
 export function watchGenerations(harmless: string[], claim: (body: string, armed: Armed) => string): void {
   const send = window.fetch;
   window.fetch = async (...args) => {
-    const armed = (window as any).flowGeneration as Armed | undefined;
+    const armed = (window as any).flowGeneration as Guard | undefined;
     if (!armed) return send(...args);
     const request = new Request(...args);
     const address = new URL(request.url);
@@ -215,6 +219,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
     if (address.origin !== location.origin || request.method === 'GET' || asked.every((name) => harmless.includes(name))) return send(request);
     let claimed: string;
     try {
+      if (!('procedure' in armed)) throw new Error(armed.reason);
       if (String(asked) !== armed.procedure) throw new Error(`Flow's page wanted to send ${asked}, which the server does not know. If this happens every time, correct START or HARMLESS in src/generate.ts`);
       if (armed.state !== 'ready') throw new Error('Flow tried to start a second generation');
       claimed = claim(await request.clone().text(), armed);
@@ -283,11 +288,12 @@ type Outcome = { state: 'stopped'; reason: string } | { state: 'clicked'; reason
 /** How long a click may take, and how long Flow has to answer its request. */
 const CLICK_MS = 5_000;
 const ANSWER_MS = 18_000;
-/** The least time before the tab's time limit that a click needs: for itself, and as long again to see its request leave. */
+/** The least time before the tab's time limit that a click needs: CLICK_MS to click, END_MS to settle, and time to see its request leave. */
 const LEAST_MS = 2 * CLICK_MS;
 /** What the click keeps of that time after its wait, to stop the page and read it. */
 const END_MS = 2_000;
 const NO_REQUEST = "The server saw no request of Flow's page after the click";
+const ABORTED = 'The call or the session ended before the click';
 
 /**
  * Types the prompt, clicks once, and waits for Flow's answer, never past the tab's time limit. After the click `signal`
@@ -296,14 +302,15 @@ const NO_REQUEST = "The server saw no request of Flow's page after the click";
  */
 export async function click({ page, labels, account, left, extend }: Pick<FlowTab, 'page' | 'labels' | 'account' | 'left' | 'extend'>, prompt: string, signal: AbortSignal): Promise<Outcome> {
   const look = () => page.evaluate(() => (window as any).flowGeneration as Armed);
-  /** From here on the page lets nothing out, unless the request has left already. */
+  /** From here on the page lets nothing out, unless the request has left already. `changed` says whether this call stopped it. */
   const stop = (reason: string) =>
     page.evaluate((reason) => {
       const armed = (window as any).flowGeneration as Armed;
-      if (armed.state === 'ready') Object.assign(armed, { state: 'stopped', reason });
-      return armed.state;
+      const changed = armed.state === 'ready';
+      if (changed) Object.assign(armed, { state: 'stopped', reason });
+      return { state: armed.state, changed };
     }, reason);
-  const onEnd = () => void stop('The call or the session ended before the click').catch(() => {});
+  const onEnd = () => void stop(ABORTED).catch(() => {});
   signal.addEventListener('abort', onEnd);
   const name = labels.composer.generate;
   const button = page.locator('flow-prompt-box').getByRole('button', { name, exact: true });
@@ -319,19 +326,22 @@ export async function click({ page, labels, account, left, extend }: Pick<FlowTa
       // The user can switch the account in the window at any time
       if ((await readAccount(page)) !== account) throw new Error("The window's account changed during the call");
       if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
-      if (signal.aborted) onEnd(); // it can have ended before this listened
+      if (signal.aborted) await stop(ABORTED); // it can have ended before this listened
     } catch (err) {
       // A person can have clicked in the window meanwhile. The page knows
       const [reason] = (err as Error).message.split('\n');
-      if ((await stop(reason)) === 'stopped') return settled({ state: 'stopped', reason });
+      if ((await stop(reason)).state === 'stopped') return settled({ state: 'stopped', reason });
     }
+    // After the click, an abort must not drop the key: Flow may already have the request
+    signal.removeEventListener('abort', onEnd);
+    if (signal.aborted) await stop(ABORTED);
     if ((await look()).state === 'ready') await button.click({ timeout: CLICK_MS }).catch(() => {}); // it can have clicked all the same: the page knows better
     const isWaiting = ({ state }: Armed) => state === 'ready' || state === 'sent';
     const wait = Math.min(ANSWER_MS, left() - END_MS);
     for (const deadline = Date.now() + wait; isWaiting(await look()) && Date.now() < deadline; ) await sleep(100);
     // Flow may have sent it in another way, so the key stays used. But from here on no request of the page can start it
-    if ((await look()).state === 'ready' && (await stop(NO_REQUEST)) === 'stopped') return settled({ state: 'clicked', reason: NO_REQUEST });
-    const { state, reason, answer, procedure } = await look(); // the request can have left just now
+    if ((await look()).state === 'ready' && (await stop(NO_REQUEST)).changed) return settled({ state: 'clicked', reason: NO_REQUEST });
+    const { state, reason, answer, procedure } = await look(); // the request can have left, or claim stopped it, just now
     if (state === 'stopped') return settled({ state, reason: reason! });
     return settled(answer === undefined ? { state: 'clicked' } : outcomeOf(answer, procedure));
   } catch {

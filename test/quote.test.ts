@@ -256,7 +256,7 @@ test("takes as many references as Flow's list says for the model", () => {
   // A model whose uses in the list all lack references: the error comes before any picture is attached
   const textOnly = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: onlyText })]]]]];
   assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1), /Flow does not take references for 🍌 Nano Banana 3/);
-  assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1), /Flow does not take references for Imagen 9/);
+  assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1), /price list has no price for Imagen 9.*src\/quote\.ts/);
 });
 
 // A project as Flow sends it, with outputs of one click: the same title, and the same moment

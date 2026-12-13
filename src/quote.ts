@@ -548,7 +548,10 @@ export function usesOf({ models, plan }: Prices, { type, model, resolution, leng
 /** Flow lets a person attach more references than the model takes, and leaves out the rest without a word. */
 export function requireRoom(prices: Prices, settings: Settings, count: number): void {
   const uses = usesOf(prices, settings, 'references');
-  if (!uses.length) throw new Error(`Flow does not take references for ${settings.model}`);
+  if (!uses.length) {
+    if (usesOf(prices, settings, 'text').length) throw new Error(`Flow does not take references for ${settings.model}`);
+    throw new Error(`Flow's price list has no price for ${settings.model}. ${CHECK}`);
+  }
   for (const { mostReferences } of uses) {
     if (typeof mostReferences !== 'number') throw new Error(`Flow sends its price list in a new way. Correct usesOf in ${THIS_FILE}`);
     if (count > mostReferences) throw new Error(`Flow takes at most ${mostReferences} references for ${settings.model}, not ${count}`);

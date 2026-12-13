@@ -209,7 +209,8 @@ agent session or in several. `flow_stop` waits too, so it never closes the brows
 - A call that has had the tab for 40 seconds fails and closes the browser, so one that hangs doesn't block
   everything. The next call starts it again. `flow_generate` clicks only when at least 10 s of that time are left,
   and otherwise starts nothing. It waits for Flow's answer to the click only as long as fits in the time. Once the page
-  has answered, the steps after the click (the balance, and the composer's settings put back) get 40 s again.
+  has answered, the steps after the click (the balance, and the composer's settings put back) get 40 s again; on a slow
+  late click that can finish after a client's 60 s timeout, and calling again with the same key then gets the result.
 - After one session calls `flow_stop`, the next call of another session starts the browser again.
 
 ## Without a window

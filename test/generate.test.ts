@@ -357,19 +357,19 @@ test('from the moment the routes go until a generation is armed, the page lets n
   let person: Promise<unknown> | undefined;
   const { page, sent, send } = flowTab({ unroute: (send) => void (person = send(images(image([[['mine']]])))) });
   assert.equal(await release(page), 845);
-  await assert.rejects(person!);
+  await assert.rejects(person!, /No generation is armed yet/);
   // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
-  await assert.rejects(send());
+  await assert.rejects(send(), /No generation is armed yet/);
   assert.deepEqual(sent, ['nzlxg']);
 });
 
 const NO_REQUEST = "The server saw no request of Flow's page after the click";
 
 /** Runs `click` on a clock that the test moves on by 100 ms at a time. Gives its outcome and how long it took. */
-async function clickOn(t: TestContext, tab: never) {
+async function clickOn(t: TestContext, tab: never, signal = new AbortController().signal) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   let outcome: any;
-  void click(tab, prompt, new AbortController().signal).then((settled) => (outcome = settled));
+  void click(tab, prompt, signal).then((settled) => (outcome = settled));
   while (!outcome) {
     await new Promise(setImmediate);
     t.mock.timers.tick(100);
@@ -429,4 +429,25 @@ test('with too little time left to see what a click does, there is no click, and
   assert.match(outcome.reason, /time/);
   assert.equal(clicks, 0);
   assert.equal(window.flowGeneration.state, 'stopped');
+});
+
+test('an abort after the click does not drop the key', async (t) => {
+  const client = new AbortController();
+  const { tab, window, arm } = flowTab({ clicked: () => client.abort() });
+  arm();
+  const { outcome } = await clickOn(t, tab, client.signal);
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.equal(window.flowGeneration.state, 'stopped');
+});
+
+test('a refusal from claim just as the wait ends keeps its own reason', async (t) => {
+  const evaluating = async (args: unknown, send: Send) => {
+    if (args !== NO_REQUEST) return;
+    await send(images(image([[['wrong prompt']]]))).catch(() => {});
+  };
+  const { tab, arm } = flowTab({ evaluating });
+  arm();
+  const { outcome } = await clickOn(t, tab);
+  assert.equal(outcome.state, 'stopped');
+  assert.match(outcome.reason, /another prompt/);
 });
