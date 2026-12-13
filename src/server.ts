@@ -59,9 +59,9 @@ const references = z
   .array(z.string())
   .min(1)
   .describe(
-    'The media_ids of finished pictures in this project, for an image or a video. Cannot be used with start_frame. For an image, say ' +
-      'in the prompt what to take from which one, in their order, such as "the cup from image 2". For a video that order is not ' +
-      'reliable, and the wrong picture can be used: describe the thing in the picture instead, such as "the green bottle"',
+    'The media_ids of finished pictures in this project, for an image or a video. Cannot be used with start_frame. Point at one in ' +
+      'the prompt of flow_generate: {{1}} is the first of them. An order in words, such as "image 2", is not safe: for a video the ' +
+      'wrong picture can be used, and a pointer changes the order in which Flow gets the pictures. So never mix the two in one prompt',
   );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
@@ -206,7 +206,8 @@ const tools: Record<string, FlowTool> = {
       'what became of the first call. So after a timeout or an error, call again with the same key and the same arguments. A new ' +
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
-      'whenever Flow has them for the model. prompt is sent as it is. Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
+      'whenever Flow has them for the model. In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the ' +
+      'woman of {{1}} holds the bag of {{2}}". Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
     // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -215,7 +216,11 @@ const tools: Record<string, FlowTool> = {
       prompt: z
         .string()
         .refine((text) => text.trim() !== '', 'The prompt is empty')
-        .describe('What to make. It is sent to Flow as it is'),
+        .describe(
+          'What to make. {{1}} points at the first of references, {{2}} at the second, also more than once: Flow gets a mention of that ' +
+            'picture there. The number has no spaces or leading zero. {{ for anything else is an error, also without references, and ' +
+            'nothing is started. The rest is sent as it is, at most with a space more next to a mention',
+        ),
       type,
       model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),
       ratio: setting.describe('The aspect ratio, such as 9:16'),

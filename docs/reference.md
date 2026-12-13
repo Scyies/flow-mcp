@@ -157,7 +157,7 @@ was lost. Two files with the same name but another content get two items.
 page checks before the request leaves that this picture is in it, and no other.
 
 `references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a product
-that must stay the same. Flow gets them in the order given, and the same check covers them. How many it takes depends on the
+that must stay the same. Flow gets them in the order given, unless the prompt has pointers (see below), and the same check covers them. How many it takes depends on the
 model and comes from Flow's price list. More is an error that says how many, before any picture is attached. A model that has
 no price with references, or none for this length and resolution, is an error too. A video in `references` is not supported yet.
 
@@ -166,11 +166,23 @@ afterwards. Its quote is the total that Flow shows, checked against the price li
 `start_frame` and `references` use different video modes and cannot be used together. The same id twice, an unknown id or
 an item from another project is an error. Two pictures with the same title are matched by their thumbnails.
 
-For an image, the prompt can name the pictures by their order: say what to take from which one, such as "the cup from image 2".
-For a video that order is not reliable, and the wrong picture can be used. Describe the thing in the picture instead, such as
-"the green bottle".
+**Pointers.** `{{1}}` in the prompt points at the first of `references`, `{{2}}` at the second: "The woman of {{1}} holds the bag
+of {{2}}". Flow then gets a real mention of that picture, as when a person types `@` and picks it. It works for an image and for a
+video, and the same pointer can be there more than once.
 
-`key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. When a call
+- The number has no spaces and no leading zero. A pointer to something that isn't in `references` is an error at once, and nothing is started.
+- `{{` always begins a pointer, so a prompt can't have it for anything else, also without `references`. `{{bottle}}` and an open
+  `{{1` are errors. `}}` without a `{{` before it is text, because JSON ends that way, and so is a single brace.
+- The text reaches Flow as you wrote it, but a mention can get a space before and after it.
+- A mention changes the order of the pictures: Flow gets first those without a pointer, in the order of `references`, and then the
+  others in the order of their last pointer. So don't use pointers and positions, such as "image 2", in one prompt. A position alone
+  works for an image. For a video it is not safe: the wrong picture can be used.
+- Each pointer takes about a second of the call's 40. Ten pictures with five pointers fit, also while the computer is busy. When the
+  time runs out before the click, nothing was started and the key is free.
+
+`key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. Its record is written when the prompt
+is in the box, just before the click. Until then nothing can start a generation in that page, also when a person clicks in the window: that ends
+the call with an error, and the key stays free. When a call
 fails or times out, call again with the same key and the same arguments: it looks in the project for what the first call has
 started, and answers like `flow_wait`, with `credits_now`. Use a new key for another take, or when the state is `refused` or
 `failed` and `credits_spent` is 0. The records are in the `generations` folder of the home folder.
