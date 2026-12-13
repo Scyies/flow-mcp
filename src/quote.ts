@@ -260,7 +260,10 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
     const name = JSON.stringify(item.title);
     await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
     if (limits && item.type === 'video') {
-      await pickItem(page, labels, item, async () => requireWhole((cut = await readCut(page, item)), limits));
+      await pickItem(page, labels, item, async () => {
+        cut = await readCut(page, item);
+        requireWhole(cut, limits);
+      });
       // No request checks the video of a quote, so its address has to be the right one here. An uploaded video plays in the
       // composer, and one that Flow made is a picture there
       const own = page.locator(`:is(img, video)[src*="/${item.thumbnail}"]`);
@@ -295,10 +298,10 @@ const SLACK = 0.1;
 
 /** An error when Flow can't edit all of this video. */
 export function requireWhole({ start, end, length }: Cut, { shortest, longest }: { shortest: number; longest: number }): void {
-  const [from, to, all] = [start, end, length].map((seconds) => Math.round(seconds * 100) / 100);
+  const [from, to, all] = [start, end, length].map((seconds) => Math.round(seconds * 1000) / 1000);
   if (length > longest + SLACK) throw new Error(`The video is ${all} s long, and Flow edits at most ${longest} s. Use a shorter video`);
   if (length < shortest) throw new Error(`The video is ${all} s long, and Flow edits at least ${shortest} s. Use a longer video`);
-  if (start > SLACK || length - end > SLACK)
+  if (start > SLACK || length - end > SLACK || end - start < shortest)
     throw new Error(`Flow would edit only ${from} to ${to} s of the video's ${all} s, and the server can't change that yet. Use a video of another length`);
 }
 
@@ -637,7 +640,7 @@ function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<S
       .map(({ listed, credits }) => ({
         id: listed[0],
         mostReferences: listed[9],
-        // An edit has 0 in the usual place, and a table. Its keys are a number that nobody has understood, the seconds and the resolution
+        // An edit has 0 in the usual place, and a table. Its keys are a number that is most likely the plan, the seconds and the resolution
         rows: use === 'edit'
           ? listed[25][0].filter(([key, price]: any) => key[2] === number && typeof price[1] === 'number').map(([key, price]: any) => ({ seconds: key[1], credits: price[1] }))
           : [{ seconds: isVideo ? (listed[16] ?? 8) : null, credits }],
@@ -655,7 +658,7 @@ function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<S
 export function usesOf(prices: Prices, settings: Settings, use: Use = settings.type): { id: string; total: number; mostReferences: number }[] {
   const { type, resolution, length, count } = settings;
   const found = listedFor(prices, settings, use).flatMap(({ rows, ...listed }) => {
-    const credits = new Set(rows.filter(({ seconds }) => type === 'image' || seconds === length).map(({ credits }) => credits));
+    const credits = new Set(rows.filter(({ seconds }) => seconds === length).map(({ credits }) => credits));
     return [...credits].map((credits) => ({ ...listed, total: credits * count }));
   });
   const totals = new Set(found.map(({ total }) => total));

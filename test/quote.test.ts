@@ -304,20 +304,22 @@ test('pictures to video use their own prices and reference limits from Flow', ()
   assert.throws(() => requireRoom(noLimit, settings, 1), /price list in a new way/);
 });
 
-// HTrJv, 2026-12-13: what it costs to edit a video, for 3, 4, ... 15 s. Each use has the table of both resolutions, with each price twice
+// HTrJv, 2026-12-13: what it costs to edit a video, for 3, 4, ... 15 s. Each use has the table of both resolutions.
+// The first number of a row is most likely the plan: the smallest one has uses of its own, with 1 there, and only up to 10 s
 const EDIT_PRICES = { 4: [3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20], 1: [9, 12, 15, 18, 21, 24, 27, 30, 36, 42, 48, 54, 60] };
-const editTable = () =>
-  [1, 4].flatMap((resolution) => EDIT_PRICES[resolution as 1 | 4].flatMap((credits, i) => [2, 3].map((first) => [[first, i + 3, resolution], [null, credits]])));
-const editUse = (id: string, resolution: number, prices: unknown = all(0)) =>
-  Object.assign(use(prices, { video: [[[[1, 6, 18, 19, 20]]]], most: 5, resolution: [[resolution]] }), { 0: id, 21: [3, 3, 5, 15], 25: [editTable()] });
-const none = [[1, [null, []]], [2, [null, []]], [3, [null, []]]]; // Flow's form for a plan that can't have it
+const editTable = (plans: number[], longest: number) =>
+  [1, 4].flatMap((resolution) => EDIT_PRICES[resolution as 1 | 4].slice(0, longest - 2).flatMap((credits, i) => plans.map((plan) => [[plan, i + 3, resolution], [null, credits]])));
+const editUse = (id: string, resolution: number, plans = [2, 3], longest = 15) => {
+  const prices = [1, 2, 3].map((plan) => [plan, plans.includes(plan) ? [[null, 0]] : [null, []]]); // Flow's form for a plan that can't have it
+  return Object.assign(use(prices, { video: [[[[1, 6, 18, 19, 20]]]], most: 5, resolution: [[resolution]] }), { 0: id, 21: [3, 3, 5, longest], 25: [editTable(plans, longest)] });
+};
 const editPrices = (): Prices => {
   const prices = structuredClone(videoPrices);
   prices.models[0][4][0][1].push(
     editUse('macaron_cookie_edit', 1),
-    editUse('macaron_cookie_edit_entry', 1, none),
+    editUse('macaron_cookie_edit_entry', 1, [1], 10),
     editUse('macaron_cookie_edit_360p', 4),
-    editUse('macaron_cookie_edit_entry_360p', 4, none),
+    editUse('macaron_cookie_edit_entry_360p', 4, [1], 10),
   );
   return prices;
 };
@@ -353,6 +355,8 @@ test("the limits of an edit are those of Flow's price list", () => {
   assert.deepEqual(requireEditRoom(editPrices(), { ...edited, length: null }, 0), { shortest: 3, longest: 15 });
   assert.throws(() => requireEditRoom(editPrices(), edited, 6), /at most 5 pictures with a video for Omni 1\.2 Flash, not 6/);
   assert.throws(() => requireEditRoom(editPrices(), { ...edited, resolution: '1080p' }, 0), /no price for an edit with Omni 1\.2 Flash at 1080p/);
+  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 1 }, edited, 5), { shortest: 3, longest: 10 });
+  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 3 }, edited, 5), { shortest: 3, longest: 15 });
   const other = editPrices();
   Object.assign(other.models[0][4][0][1].at(-2), { 9: 2, 25: [[[[3, 4, 4], [null, 4]], [[3, 10, 4], [null, 10]], [[3, 12, 1], [null, 42]]]] });
   assert.deepEqual(requireEditRoom(other, edited, 2), { shortest: 4, longest: 10 });
@@ -375,11 +379,18 @@ test('only a model that edits can have a video, and a quote without a model is f
 test('a video counts only when Flow edits all of it', () => {
   const limits = { shortest: 3, longest: 15 };
   // As Flow's trim bar stood for real videos on 2026-12-13
-  for (const [end, length] of [[3, 3.018594], [10, 10.0078], [4.01, 4.017052], [5.410249, 5.410249], [15, 15.02]]) requireWhole({ start: 0, end, length }, limits);
-  assert.throws(() => requireWhole({ start: 0, end: 15, length: 28.003265 }, limits), /The video is 28 s long.*at most 15 s/);
+  for (const [end, length] of [[3, 3.018594], [10, 10.0078], [4.01, 4.017052], [5.410249, 5.410249]]) requireWhole({ start: 0, end, length }, limits);
+  // Up to 0.1 s counts as nothing, at the limit and at both handles
+  for (const [start, end, length] of [[0, 15, 15.02], [0, 15, 15.09], [0, 5, 5.09], [0.09, 5, 5]]) requireWhole({ start, end, length }, limits);
+  assert.throws(() => requireWhole({ start: 0, end: 15, length: 15.11 }, limits), /The video is 15\.11 s long.*at most 15 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 5, length: 5.11 }, limits), /only 0 to 5 s/);
+  assert.throws(() => requireWhole({ start: 0.11, end: 5, length: 5 }, limits), /only 0\.11 to 5 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 15, length: 28.003265 }, limits), /The video is 28\.003 s long.*at most 15 s/);
   assert.throws(() => requireWhole({ start: 0, end: 15, length: 15.4 }, limits), /The video is 15\.4 s long.*at most 15 s/);
   assert.throws(() => requireWhole({ start: 0, end: 2, length: 2.020136 }, limits), /The video is 2\.02 s long.*at least 3 s/);
-  assert.throws(() => requireWhole({ start: 0, end: 2.99, length: 2.99 }, limits), /at least 3 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 2.996, length: 2.996 }, limits), /The video is 2\.996 s long.*at least 3 s/);
+  // Flow has no price for a part under its limit, however close the handle is to the end
+  assert.throws(() => requireWhole({ start: 0, end: 2.985, length: 3.003 }, limits), /only 0 to 2\.985 s of the video's 3\.003 s/);
   assert.throws(() => requireWhole({ start: 0, end: 5, length: 5.4 }, limits), /only 0 to 5 s of the video's 5\.4 s/);
   assert.throws(() => requireWhole({ start: 1, end: 5.4, length: 5.4 }, limits), /only 1 to 5\.4 s of the video's 5\.4 s/);
   // The limits are those that are given
@@ -407,6 +418,9 @@ test('the quote of an edit says so, with the seconds that Flow takes', async () 
   await assert.rejects(readQuote(page({ ...edit, summary: 'Vídeo · 360p · 8s x1', quote: 'A geração vai usar 8 créditos' }), labels, wanted, editPrices(), attached), /shows 8 s.*0 to 3 s/);
   const long = { ...edit, summary: 'Vídeo · 360p · 5s x1', quote: 'A geração vai usar 5 créditos' };
   assert.equal((await readQuote(page(long), labels, wanted, editPrices(), { references: [clip], cut: { start: 0, end: 5.410249, length: 5.410249 } })).total_credits, 5);
+  // Flow rounds down: 3.6 s cost as much as 3 s
+  const { length, total_credits, video_start, video_end } = await readQuote(page(edit), labels, wanted, editPrices(), { references: [clip], cut: { start: 0.05, end: 3.65, length: 4.2 } });
+  assert.deepEqual({ length, total_credits, video_start, video_end }, { length: 3, total_credits: 3, video_start: 0.05, video_end: 3.65 });
 });
 
 test("takes as many references as Flow's list says for the model", () => {

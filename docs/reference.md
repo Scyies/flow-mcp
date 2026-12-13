@@ -121,9 +121,9 @@ list. Flow then makes no new video: it edits that one, and uses the pictures for
   depends on the whole seconds and the resolution.
 - Flow changes or drops some things without a word. Here they are errors: a video for an image, two videos, a `model` that doesn't
   edit, `length` with a video, and more pictures than an edit takes.
-- A video that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit had 3 to 15 s and at most 5
-  pictures. These limits, like the model that edits, come from Flow's price list. Flow gives a length that is a little too long,
-  such as 3.02 s for 3 s, so up to 0.1 s over the limit is fine.
+- A video that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit had 3 to 15 s, or 3
+  to 10 s with Flow's smallest plan, and at most 5 pictures. These limits, like the model that edits, come from Flow's price
+  list. Flow gives a length that is a little too long, such as 3.02 s for 3 s, so up to 0.1 s over the limit is fine.
 - An edit is always of the whole video: when Flow's trim bar doesn't reach its end, that is an error too.
 
 Flow leaves out the year of the reset date, so `credits_reset` uses the year that puts it nearest to now. A free account
