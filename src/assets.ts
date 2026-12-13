@@ -148,14 +148,7 @@ const ENTITIES: Record<number, string> = { 1: 'character', 2: 'text_tile' };
  */
 export function itemsOf(project: any): Item[] {
   try {
-    const list = (field: number): any[] => project[field - 1] ?? [];
-    if (!Array.isArray(project)) throw new Error('not a list');
-    const media = new Map(list(3).map((medium) => [medium[0], medium]));
-    const workflows = list(2);
-    if (media.size && !workflows.length) throw new Error('media without items');
-    if (workflows.some(({ 3: facts }) => !Array.isArray(facts?.[1]) || typeof (facts[4] ?? '') !== 'string'))
-      throw new Error('an item without its facts');
-    if (workflows.length && !workflows.some(({ 3: facts }) => media.has(facts[4]))) throw new Error('items without media');
+    const { list, media, workflows } = partsOf(project);
     const inScenes = new Set(list(7).map((clip) => clip[0]?.[0]));
     const found = [
       ...workflows
@@ -177,9 +170,25 @@ export function itemsOf(project: any): Item[] {
       .sort((a, b) => time(b) - time(a))
       .map(({ id, type, title, state }) => ({ media_id: id ?? null, type, title: title ?? '', state: state ?? null }));
   } catch (err) {
-    throw new Error(`Flow sends what is in a project in a new way (${(err as Error).message}). Correct itemsOf in ${THIS_FILE}`);
+    throw newWay(err as Error, 'itemsOf');
   }
 }
+
+/** The fields of Flow's answer about a project, by Flow's numbers, from 1. Throws when the items and the media are not where they were. */
+function partsOf(project: any) {
+  const list = (field: number): any[] => project[field - 1] ?? [];
+  if (!Array.isArray(project)) throw new Error('not a list');
+  const media = new Map(list(3).map((medium) => [medium[0], medium]));
+  const workflows = list(2);
+  if (media.size && !workflows.length) throw new Error('media without items');
+  if (workflows.some(({ 3: facts }) => !Array.isArray(facts?.[1]) || typeof (facts[4] ?? '') !== 'string'))
+    throw new Error('an item without its facts');
+  if (workflows.length && !workflows.some(({ 3: facts }) => media.has(facts[4]))) throw new Error('items without media');
+  return { list, media, workflows };
+}
+
+const newWay = ({ message }: Error, reader: string) =>
+  new Error(`Flow sends what is in a project in a new way (${message}). Correct ${reader} in ${THIS_FILE}`);
 
 export type Output = { media_id: string; state: string | null; detail?: string };
 
@@ -188,14 +197,18 @@ export type Output = { media_id: string; state: string | null; detail?: string }
  * them. `media_ids` are those of Flow's answer to the click, if it came. Works with the same data as `itemsOf`, and has what is in the trash too.
  */
 export function outputsOf(project: any, { job, media_ids = [] }: { job: string; media_ids?: string[] }): Output[] {
-  const media = new Map<string, any>((project[2] ?? []).map((medium: any) => [medium[0], medium]));
-  return (project[1] ?? [])
-    .filter(({ 3: facts }: any) => facts[5] === job || media_ids.includes(facts[4]))
-    .map(({ 3: facts }: any) => {
-      const state = describe(media.get(facts[4])).state ?? null;
-      const said = media.get(facts[4])?.[5][8]; // nobody has seen yet what Flow says about a failure
-      return { media_id: facts[4], state, ...(state === 'failed' && said && { detail: JSON.stringify(said).slice(0, 500) }) };
-    });
+  try {
+    const { media, workflows } = partsOf(project);
+    return workflows
+      .filter(({ 3: facts }) => facts[5] === job || media_ids.includes(facts[4]))
+      .map(({ 3: facts }) => {
+        const state = describe(media.get(facts[4])).state ?? null;
+        const said = media.get(facts[4])?.[5][8]; // nobody has seen yet what Flow says about a failure
+        return { media_id: facts[4], state, ...(state === 'failed' && said && { detail: JSON.stringify(said).slice(0, 500) }) };
+      });
+  } catch (err) {
+    throw newWay(err as Error, 'outputsOf');
+  }
 }
 
 /** The id of the click that made this medium, or null, for example for an upload. */

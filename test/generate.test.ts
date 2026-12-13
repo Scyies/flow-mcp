@@ -181,7 +181,28 @@ test('finds the outputs of a click in the project by its id', () => {
   assert.deepEqual(outputsOf(data, { job: 'other', media_ids: ['d'] }), [{ media_id: 'd', state: null }]);
   assert.deepEqual(outputsOf(data, { job: id }), [{ media_id: 'a', state: 'success' }, { media_id: 'c', state: 'pending' }]);
   assert.deepEqual(outputsOf([], { job: id }), []);
+  assert.deepEqual(outputsOf([null, [], []], { job: id }), []);
   assert.deepEqual(['b', 'd', 'x'].map((media) => jobOf(data, media)), [own, null, null]);
+  const trashed = [null, [['w', null, null, ['title', now, true, null, 'a', id]]], [medium('a', 3)]];
+  assert.deepEqual(outputsOf(trashed, { job: id }), [{ media_id: 'a', state: 'success' }]);
+});
+
+test('a project in another shape is an error when the server looks for the outputs of a click, never an empty list', () => {
+  const now = [Math.floor(Date.now() / 1000), 0];
+  const medium = [id, project, 'w', null, null, [[now[0]], null, null, null, null, null, null, null, [3]], [1]];
+  const item: unknown[] = ['w', null, null, ['title', now, null, null, id, id]];
+  const shifted = (list: unknown[], at: number) => list.toSpliced(at, 0, null);
+  for (const [what, answer] of Object.entries({
+    null: null,
+    'an object': {},
+    'items without facts': [null, [['w', null, null]], [medium]],
+    'items in another field': [null, null, [medium], [item]],
+    'media in another field': [null, [item], null, [medium]],
+    'media with other ids': [null, [item], [[own, ...medium.slice(1)]]],
+    'a new field before the media id': [null, [item.with(3, shifted(item[3] as unknown[], 4))], [medium]],
+    'a new field before the facts of a medium': [null, [item], [shifted(medium, 5)]],
+  }))
+    assert.throws(() => outputsOf(answer, { job: id }), /Flow sends what is in a project in a new way \(.+\)\. Correct outputsOf in src\/assets\.ts/, what);
 });
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
