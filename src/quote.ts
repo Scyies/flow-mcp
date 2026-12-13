@@ -261,8 +261,9 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
     await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
     if (limits && item.type === 'video') {
       await pickItem(page, labels, item, async () => requireWhole((cut = await readCut(page, item)), limits));
-      // No request checks the video of a quote, so its thumbnail has to be the right one here
-      const own = page.locator(`img[src*="/${item.thumbnail}"]`);
+      // No request checks the video of a quote, so its address has to be the right one here. An uploaded video plays in the
+      // composer, and one that Flow made is a picture there
+      const own = page.locator(`:is(img, video)[src*="/${item.thumbnail}"]`);
       await shown(bar.locator('flow-video-ingredient-chip').filter({ has: own }), `the video ${name} in the composer`, THIS_FILE);
     } else {
       await pickItem(page, labels, item);
