@@ -3,7 +3,7 @@
 // characters, texts, the trash) follows the code of Flow's page.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { itemsOf, answerIn } from '../src/assets.ts';
+import { itemsOf, answerIn, newestIn, readProject, refreshProject } from '../src/assets.ts';
 
 const PROJECT = '123e4567-e89b-12d3-a456-426614174000';
 const now = Math.floor(Date.now() / 1000);
@@ -172,3 +172,39 @@ for (const [what, text] of Object.entries({
   'the answer to another request': lines(['wrb.fr', 'Other', '[null,[]]']),
 }))
   test(`${what} is not a project`, () => assert.equal(answerIn(text), undefined));
+
+const answerWith = (project: unknown) => lines(['wrb.fr', 'Zzl0ze', JSON.stringify(project), null, null, null, 'generic']);
+const error = lines(['wrb.fr', 'Zzl0ze', null, null, null, [13], 'generic']);
+
+test('of several answers about the project, the newest counts, unless it has no project', () => {
+  assert.deepEqual(newestIn([answerWith(['old']), answerWith(['new'])]), ['new']);
+  assert.deepEqual(newestIn([answerWith(['old']), answerWith(['new']), error]), ['new']);
+  assert.equal(newestIn([]), undefined);
+});
+
+test('reads the newest answer that the page has kept', async () => {
+  const page = { evaluate: async () => [answerWith(['old']), answerWith(['new'])], url: () => `https://labs.google/fx/tools/flow/project/${PROJECT}` };
+  assert.deepEqual(await readProject(page as never, PROJECT), ['new']);
+});
+
+test("asks again for the project in the page, with a copy of the page's own request, and loads nothing", async () => {
+  const sent: { url: string; init: RequestInit }[] = [];
+  let reply = { status: 200, text: answerWith(['now']) };
+  const projectRequest = { url: 'https://flow/x/batchexecute?rpcids=Zzl0ze&b=1', headers: [['x-a', '1']], body: `f.req=${PROJECT}&at=token` };
+  const scope = { projectRequest } as Record<string, unknown>;
+  const fetch = async (url: string, init: RequestInit) => (sent.push({ url, init }), { status: reply.status, text: async () => reply.text });
+  // Runs the function as the page does: from its text, with only what the page has. A page has no load here
+  const page = { evaluate: async (work: Function, args: unknown) => new Function('window', 'fetch', `return ${work}`)(scope, fetch)(args) };
+  assert.deepEqual(await refreshProject(page as never, PROJECT), ['now']);
+  assert.deepEqual(sent.map(({ url, init: { method, headers, body } }) => [url, method, headers, body]), [[projectRequest.url, 'POST', projectRequest.headers, projectRequest.body]]);
+  reply = { status: 429, text: '<html>' };
+  await assert.rejects(refreshProject(page as never, PROJECT), /Zzl0ze with HTTP 429.*refreshProject in src\/assets\.ts/);
+  reply = { status: 200, text: error };
+  await assert.rejects(refreshProject(page as never, PROJECT), /Zzl0ze with HTTP 200/);
+  // The request of another project, or none, is never sent for this one
+  scope.projectRequest = { ...projectRequest, body: 'f.req=other' };
+  await assert.rejects(refreshProject(page as never, PROJECT), /did not answer the request Zzl0ze: the page has made no request for this project/);
+  delete scope.projectRequest;
+  await assert.rejects(refreshProject(page as never, PROJECT), /no request for this project/);
+  assert.equal(sent.length, 3);
+});

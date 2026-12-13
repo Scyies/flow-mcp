@@ -105,8 +105,8 @@ The exact behaviour is in the [reference](docs/reference.md).
 - **The account** is the one that is active in the server's browser, and every answer names it. To change it, start the
   browser with a window (`FLOW_MCP_HEADLESS=no`) and switch in Flow's account panel.
 - **What is stored on your computer**, in `~/.flow-mcp`: the browser, the signed-in profile, a record of each generation with
-  its prompt, and screenshots of errors. They can show your account. Keep that folder private. On Windows it is in your
-  user folder, which other users can't read.
+  its prompt, and the newest 50 screenshots of errors. They can show your account. Keep that folder private. On Windows it
+  is in your user folder, which other users can't read.
 - **While the browser runs**, any program on your computer can use its debugging port and act as your Flow account. Call
   `flow_stop` when you are done.
 

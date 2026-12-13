@@ -8,7 +8,7 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { onlyGet, readCredits, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
+import { onlyGet, readCredits, requireComposable, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -30,6 +30,10 @@ export type GenerateArgs = Omit<Asked, 'resolution' | 'length'> & { resolution?:
 /** An error means that this call started nothing. When its key has a record all the same, an earlier call clicked, and the error says so. */
 export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, signal }: Call) {
   try {
+    // Wrong arguments are an error at once, before the wait for the tab. A used key is checked against its record instead
+    const known = readGeneration(cfg, args.key);
+    if (known) requireSame(known, askedOf(args));
+    else requireComposable(args);
     return await turn(() => generate(cfg, args, signal));
   } catch (err) {
     const known = readGeneration(cfg, args.key);
@@ -37,8 +41,11 @@ export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, 
   }
 }
 
-async function generate(cfg: FlowConfig, { max_credits, key, ...rest }: GenerateArgs, signal: AbortSignal) {
-  const asked: Asked = { ...rest, resolution: rest.resolution ?? null, length: rest.length ?? null };
+const askedOf = ({ max_credits, key, ...rest }: GenerateArgs): Asked => ({ ...rest, resolution: rest.resolution ?? null, length: rest.length ?? null });
+
+async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal) {
+  const { max_credits, key } = args;
+  const asked = askedOf(args);
   const known = readGeneration(cfg, key);
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
@@ -117,15 +124,20 @@ function report(generation: Generation) {
   };
 }
 
-/** A call with a key that was used before. Never clicks: it looks in the project for what the first call has started. */
-async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
-  const was = known.asked;
+/** A key that was used before may only ask for the same generation again. */
+function requireSame({ asked: was }: Generation, asked: Asked): void {
   const differs = (Object.keys({ ...was, ...asked }) as (keyof Asked)[]).filter((name) => JSON.stringify(was[name]) !== JSON.stringify(asked[name]));
   if (differs.length)
     throw new Error(
       `This key was used for another generation: ${differs.map((name) => `${name} was ${JSON.stringify(was[name])}`).join(', ')}. ` +
         'Use a new key only for a new generation',
     );
+}
+
+/** A call with a key that was used before. Never clicks: it looks in the project for what the first call has started. */
+async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
+  requireSame(known, asked);
+  const was = known.asked;
   return inFlowTab(
     cfg,
     `/project/${was.project}`,

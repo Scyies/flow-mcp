@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -292,4 +292,35 @@ test('a picture without a thumbnail that the server can read is an error', () =>
   const broken = structuredClone(content) as any;
   broken[2][0][5][5] = 'https://flow.google.com/elsewhere/x';
   assert.throws(() => pictureFor(broken, 'a', { type: 'video' }), /new way.*src\/assets\.ts/);
+});
+
+test('a quote that asks for nothing other than what the composer has leaves it untouched', () => {
+  assert.ok(hasAll(omniSettings, {}));
+  assert.ok(hasAll(omniSettings, { type: 'video', model: 'omni 1.2 flash', ratio: '9:16', resolution: '720P', length: 8, count: 2 }));
+  for (const wanted of [{ type: 'image' as const }, { model: 'Veo 3.1 - Lite' }, { ratio: '16:9' }, { resolution: '360p' }, { length: 4 }, { count: 1 }])
+    assert.equal(hasAll(omniSettings, { type: 'video', ...wanted }), false, JSON.stringify(wanted));
+  // An image has no length: asking for one is a change, never a match with nothing
+  assert.equal(hasAll({ ...omniSettings, type: 'image', length: null }, { length: 8 }), false);
+});
+
+test('arguments that are wrong whatever Flow shows are refused before Flow is needed', () => {
+  const project = '123e4567-e89b-12d3-a456-426614174000';
+  for (const fine of [
+    { project, type: 'video' as const, start_frame: 'a', length: 8 },
+    { project, type: 'image' as const, references: ['a', 'b'] },
+    { project },
+  ])
+    requireComposable(fine);
+  for (const [wrong, problem] of [
+    [{ project: 'x' }, /"\/project\/x" is not a page of Flow\. flow_projects lists the ids of the projects$/],
+    [{ project: `${project}/../..` }, /is not a page of Flow/],
+    [{ project, type: 'image', start_frame: 'a' }, /Only a video can begin with a picture\. Leave start_frame out$/],
+    [{ project, start_frame: 'a' }, /Only a video can begin with a picture/],
+    [{ project, type: 'video', references: ['a'] }, /Only an image can be made after references/],
+    [{ project, type: 'video', start_frame: 'a', references: ['b'] }, /Only an image can be made after references/],
+    [{ project, type: 'image', start_frame: 'a', references: ['b'] }, /Only a video can begin with a picture/],
+    [{ project, type: 'image', references: ['a', 'b', 'a'] }, /references has the media id "a" twice$/],
+    [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],
+  ] as [Parameters<typeof requireComposable>[0], RegExp][])
+    assert.throws(() => requireComposable(wrong), problem, JSON.stringify(wrong));
 });

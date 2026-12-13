@@ -7,9 +7,10 @@ import { copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, parse } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import timers from 'node:timers/promises';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
-import { answerIn, itemsOf, keepAnswers, readProject } from './assets.ts';
+import { answerIn, itemsOf, keepAnswers, readProject, refreshProject } from './assets.ts';
 import { sleep } from './browser.ts';
 import { fullPath, type FlowConfig } from './config.ts';
 import { REFUSALS } from './generate.ts';
@@ -78,8 +79,8 @@ export const percent = (bytes: number, size: number) => Math.floor((bytes / size
 
 async function findOrUpload(tab: FlowTab, project: string, media: Media, signal: AbortSignal, progress: Progress) {
   const path = `/project/${project}`;
-  const find = async () =>
-    itemsOf(await readProject(tab.page, project)).find(({ title, type, state }) => type === media.type && title === media.title && state !== 'failed');
+  const find = (content: unknown) =>
+    itemsOf(content).find(({ title, type, state }) => type === media.type && title === media.title && state !== 'failed');
   const answer = (uploaded: boolean | 'unknown', media_id: string | null, state: string | null, rights_form: RightsForm) => ({
     account: tab.account,
     project,
@@ -91,13 +92,11 @@ async function findOrUpload(tab: FlowTab, project: string, media: Media, signal:
     rights_form,
   });
   const key = `${project} ${media.title}`;
-  let there = await find();
-  while (!there && Date.now() < (canStillShow.get(key) ?? 0)) {
-    signal.throwIfAborted();
-    progress('looking');
-    await sleep(2_000);
-    await tab.load(path);
-    there = await find();
+  const until = canStillShow.get(key) ?? 0;
+  let there = find(await readProject(tab.page, project));
+  if (!there && Date.now() < until) {
+    there = await lookAgain(tab, project, find, { until, pause: 2_000, signal, each: () => progress('looking') });
+    if (!there) signal.throwIfAborted();
   }
   if (there) return answer(false, there.media_id, there.state, 'not shown');
   let mayHaveIt = false;
@@ -111,14 +110,12 @@ async function findOrUpload(tab: FlowTab, project: string, media: Media, signal:
     throw new Error(`${problem}. Nothing was uploaded`);
   }
   // Flow's project has a new item only a moment later. Until then another call would upload it again, and an answer
-  // that was lost looks like a file that never came
-  const start = Date.now();
+  // that was lost looks like a file that never came. `send` has loaded the page again, unless the upload was aborted
   try {
-    while (Date.now() < start + SHOW_SECONDS * 1000 && !signal.aborted) {
-      const item = await find();
+    if (!signal.aborted) {
+      const until = Date.now() + SHOW_SECONDS * 1000;
+      const item = find(await readProject(tab.page, project)) ?? (await lookAgain(tab, project, find, { until, pause: 1_000, signal }));
       if (item) return answer(true, item.media_id, item.state, rights_form);
-      await sleep(1_000);
-      await tab.load(path);
     }
   } catch (err) {
     if (!media_id) throw new Error(`${problem}. Looking for it failed too: ${(err as Error).message}`);
@@ -127,6 +124,28 @@ async function findOrUpload(tab: FlowTab, project: string, media: Media, signal:
   throw new Error(
     `${problem}. The project does not have ${JSON.stringify(media.title)} yet. Wait a minute, and call again: it looks for the item first, and uploads only when there is none`,
   );
+}
+
+type Look = { until: number; pause: number; signal: AbortSignal; each?: () => void };
+
+/**
+ * Asks Flow for the project again every `pause` ms until `find` finds something in it, or until the time `until`. It
+ * doesn't load the page for that, which would load all of Flow each time. `each` runs before each pause. An answer
+ * shows that the page still works, so it starts the tab's time limit again. Gives up at once when `signal` aborts.
+ */
+export async function lookAgain<T>(
+  { page, extend }: Pick<FlowTab, 'page' | 'extend'>,
+  project: string,
+  find: (content: unknown) => T | undefined,
+  { until, pause, signal, each }: Look,
+): Promise<T | undefined> {
+  while (Date.now() < until && !signal.aborted) {
+    each?.();
+    if (await timers.setTimeout(pause, false, { signal }).catch(() => true)) return;
+    const found = find(await refreshProject(page, project));
+    extend();
+    if (found) return found;
+  }
 }
 
 type Media = { path: string; type: 'image' | 'video'; title: string; size: number };

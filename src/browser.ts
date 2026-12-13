@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { Browser as BrowserKind, computeExecutablePath, install } from '@puppeteer/browsers';
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
-import type { FlowConfig } from './config.ts';
+import { limitSeconds, type FlowConfig } from './config.ts';
 
 const FLOW_HOME = 'https://flow.google.com/';
-const PORT_SECONDS = 15; // how long a browser that just started can take to open its debugging port
+/** How long a browser that just started can take to open its debugging port. */
+export const PORT_SECONDS = limitSeconds('FLOW_MCP_TEST_PORT_SECONDS', 15);
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const endpoint = (cfg: FlowConfig) => `http://127.0.0.1:${cfg.browser.debugPort}`;

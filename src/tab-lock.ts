@@ -4,10 +4,10 @@
 import { closeSync, constants, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import type { FlowConfig } from './config.ts';
+import { limitSeconds, type FlowConfig } from './config.ts';
 
 /** MCP clients give up after 60 s. This leaves half of that for the work itself. */
-const WAIT_SECONDS = 30;
+export const WAIT_SECONDS = limitSeconds('FLOW_MCP_TEST_WAIT_SECONDS', 30);
 
 // Opening the file also locks it, or fails when it is locked. Node has no name for this flag. The system unlocks
 // the file when its process ends in any way, so a killed process blocks nobody.
@@ -25,8 +25,21 @@ export const holderFile = (lockFile: string): string => (WINDOWS ? lockFile.repl
 type Say = (holder: string) => void;
 type Options = { signal?: AbortSignal; seconds?: number };
 
-/** What a tool gets with each call: `turn` runs work when the call has the tab, `signal` aborts when the client gives up. */
-export type Call = { turn: <T>(work: (say: Say) => Promise<T>, options?: Options) => Promise<T>; signal: AbortSignal };
+/**
+ * Tells the client how far a call is, as an MCP progress notification. Only a client that asked for them gets them,
+ * and only an update whose `progress` is higher than the last one: the server drops the others.
+ */
+export type ProgressReport = (update: { progress: number; total?: number; message?: string }) => void;
+
+/**
+ * What a tool gets with each call: `turn` runs work when the call has the tab, `signal` aborts when the client gives up,
+ * and `progress` is there when the client wants to hear how far the call is.
+ */
+export type Call = {
+  turn: <T>(work: (say: Say) => Promise<T>, options?: Options) => Promise<T>;
+  signal: AbortSignal;
+  progress?: ProgressReport;
+};
 
 let lastInLine: Promise<unknown> = Promise.resolve();
 let endsSoon = false; // this process has the tab now, for work that doesn't take long

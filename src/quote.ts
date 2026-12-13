@@ -6,7 +6,7 @@ import { ask, itemsOf, keepAnswers, readProject, thumbnailOf } from './assets.ts
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { shown, type Labels } from './labels.ts';
-import { inFlowTab, type FlowTab } from './tab.ts';
+import { inFlowTab, projectPage, type FlowTab } from './tab.ts';
 
 /** What the composer is set to. A resolution or length is null when Flow has none for this type and model. */
 export type Settings = {
@@ -36,6 +36,27 @@ export type Attached = { start_frame?: string; references?: string[] };
 export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted) =>
   withComposer(cfg, project, wanted, { start_frame, references });
 
+/**
+ * The errors that the arguments of a quote or a generation have whatever Flow shows, so a call gets them at once, before
+ * it waits for the tab. The page checks them again.
+ */
+export function requireComposable({ project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted): void {
+  projectPage(project);
+  requireAttachable(wanted, { start_frame, references });
+  if (wanted.type === 'image' && wanted.length !== undefined) throw new Error(NO_LENGTH);
+}
+
+const NO_LENGTH = 'An image has no length. Leave length out';
+
+/** Only a video can begin with a picture, and only an image is made after references, each of them once. */
+function requireAttachable({ type }: Wanted, { start_frame, references }: Attached): void {
+  if (start_frame !== undefined && type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
+  if (references === undefined) return;
+  if (type !== 'image') throw new Error('Only an image can be made after references. Leave references out, or give a video a start_frame');
+  const twice = references.find((id, i) => references.indexOf(id) !== i);
+  if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
+}
+
 /** The quote for the settings that the composer shows, with Flow's price list that it was checked against. */
 export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices };
 
@@ -52,6 +73,7 @@ export async function withComposer<T extends object>(
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
+  requireComposable({ project, ...wanted, start_frame, references });
   const path = `/project/${project}`;
   let before: Settings | undefined;
   let isBack = true;
@@ -69,7 +91,17 @@ export async function withComposer<T extends object>(
         const prices = await readPrices(page);
         // Flow's page asks for a generation with a POST, as for all else that changes something. None can leave now
         await page.route('**/*', onlyGet);
-        before = await openComposer(page, labels);
+        const shows = await openComposer(page, labels);
+        before = shows;
+        // Nothing to set or attach, and nothing to do with it: the composer stays as it is, so the page needs no new load
+        if (!work && !frame && !pictures && hasAll(shows, wanted))
+          try {
+            const quote = await readQuote(page, labels, wanted, prices);
+            await page.keyboard.press('Escape'); // closes the popup
+            return { account, project, ...quote, settings_restored: true };
+          } finally {
+            await page.unroute('**/*', onlyGet).catch(() => {});
+          }
         const saved = await readSaved(page);
         isBack = false;
         await keepUnsaved(page);
@@ -107,16 +139,14 @@ export async function withComposer<T extends object>(
 type Picture = { title: string; thumbnail: string };
 
 /** The picture that a video begins with, as Flow's picker shows it. */
-export function pictureFor(content: unknown, id: string, { type }: Wanted): Picture {
-  if (type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
+export function pictureFor(content: unknown, id: string, wanted: Wanted): Picture {
+  requireAttachable(wanted, { start_frame: id });
   return pictureIn(content, id);
 }
 
 /** The same for the pictures that an image is made after, in this order. */
-export function referencesFor(content: unknown, ids: string[], { type }: Wanted): Picture[] {
-  if (type !== 'image') throw new Error('Only an image can be made after references. Leave references out, or give a video a start_frame');
-  const twice = ids.find((id, i) => ids.indexOf(id) !== i);
-  if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
+export function referencesFor(content: unknown, ids: string[], wanted: Wanted): Picture[] {
+  requireAttachable(wanted, { references: ids });
   return ids.map((id) => pictureIn(content, id));
 }
 
@@ -375,6 +405,10 @@ export async function setComposer(page: Page, labels: Labels, wanted: Wanted): P
   }
 }
 
+/** Whether the composer has every setting that was asked for already. */
+export const hasAll = (settings: Settings, wanted: Wanted): boolean =>
+  ORDER.every((name) => wanted[name] === undefined || fits(settings[name], wanted[name]));
+
 function requireSettings(settings: Settings, wanted: Wanted): void {
   for (const name of ORDER)
     if (wanted[name] !== undefined && !fits(settings[name], wanted[name]))
@@ -439,7 +473,7 @@ async function choose(page: Page, labels: Labels, name: Name, value: string | nu
   }
   throw new Error(
     settings.type === 'image' && name === 'length'
-      ? 'An image has no length. Leave length out'
+      ? NO_LENGTH
       : `Flow has no choice of ${name} for ${settings.model}${settings[name] ? `: it is always ${settings[name]}${name === 'length' ? 's' : ''}` : `. Leave ${name} out`}`,
   );
 }

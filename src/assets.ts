@@ -45,17 +45,54 @@ export const keepAnswers = (page: Page, project: string) =>
     [PROJECT, project] as const,
   );
 
-/** Flow shows its header, and with it the account, only after this answer has come. So it is here, or a moment away. */
+/**
+ * Flow shows its header, and with it the account, only after this answer has come. So it is here, or a moment away. Of
+ * several answers, the newest counts: Flow asks again when the project changes, and so does `refreshProject`.
+ */
 export async function readProject(page: Page, id: string): Promise<unknown> {
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; await sleep(100)) {
     requireProject(page);
-    const project = answerIn(await page.evaluate(() => (window as any).projectAnswers?.join('\n') ?? ''));
+    const answers: string[] = await page.evaluate(() => (window as any).projectAnswers ?? []);
+    const project = newestIn(answers);
     if (project) return project;
     if (!page.url().includes(id)) throw new Error('The tab went to another page during the call. Call the tool again');
   }
   throw new Error(
     `Flow loaded the project, but not in a way that the server knows. Correct PROJECT, keepAnswers or answerIn in ${THIS_FILE}`,
   );
+}
+
+/** The project in the newest answer that has it. An answer that was cut off or is an error doesn't hide an older one. */
+export function newestIn(answers: string[]): unknown {
+  for (const text of answers.toReversed()) {
+    const project = answerIn(text);
+    if (project) return project;
+  }
+}
+
+/**
+ * Asks Flow again for everything in the project, with a copy of the request that the page made for it, and returns the
+ * answer. `keepAnswers` keeps it too. Far less than a new load of the page, which loads all of Flow again. Works after
+ * `readProject`.
+ */
+export async function refreshProject(page: Page, project: string): Promise<unknown> {
+  const { status, text } = await page
+    .evaluate(async (project) => {
+      const { url, headers, body } = (window as any).projectRequest ?? {};
+      if (!String(body).includes(project)) throw new Error('the page has made no request for this project');
+      const answer = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(10_000) });
+      return { status: answer.status, text: await answer.text() };
+    }, project)
+    .catch((err: Error) => {
+      throw new Error(`Flow did not answer the request ${PROJECT}: ${err.message.split('\n')[0]}`);
+    });
+  const answer = answerIn(text);
+  if (!answer)
+    throw new Error(
+      `Flow answered the request ${PROJECT} with HTTP ${status} and nothing that the server knows. ` +
+        `Try again later. If that happens every time, correct refreshProject in ${THIS_FILE}`,
+    );
+  return answer;
 }
 
 /**

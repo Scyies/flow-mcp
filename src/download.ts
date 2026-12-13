@@ -17,7 +17,7 @@ import { ask, itemsOf, jobOf, keepAnswers, readProject } from './assets.ts';
 import { fullPath, type FlowConfig } from './config.ts';
 import { creditsForOne } from './generations.ts';
 import type { Call } from './tab-lock.ts';
-import { inFlowTab } from './tab.ts';
+import { inFlowTab, projectPage } from './tab.ts';
 
 const THIS_FILE = 'src/download.ts';
 const SILENT_SECONDS = 30; // how long Flow's file server can send nothing
@@ -46,12 +46,13 @@ export async function flowDownload(
   { project, media_id: id, folder, ...rest }: { project: string; media_id: string } & Place,
   { turn, signal }: Call,
 ) {
+  const path = projectPage(project);
   const place = { ...rest, folder: fullPath(folder)! };
   if (place.name) requireFree(join(place.folder, place.name), place.overwrite);
   const { account, prompt, model, job, ...original } = await turn(() =>
     inFlowTab(
       cfg,
-      `/project/${project}`,
+      path,
       async ({ account, page }) => ({ account, ...(await findOriginal(page, project, id)) }),
       (page) => keepAnswers(page, project),
     ),

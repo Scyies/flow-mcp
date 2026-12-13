@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, flowGenerate, outcomeOf, watchGenerations } from '../src/generate.ts';
+import { claim, flowGenerate, outcomeOf, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import type { Call } from '../src/tab-lock.ts';
 
@@ -258,5 +258,23 @@ test('a used key is an error that names the earlier click, also when the tab nev
   await assert.rejects(flowGenerate(cfg, again, { turn, signal }), { message: 'The Flow tab is in use' });
   addGeneration(cfg, generation);
   await assert.rejects(flowGenerate(cfg, again, { turn, signal }), /in use\nThe key "shot 1.*was clicked on[^]*can have spent its price/);
+  dropGeneration(cfg, generation.key);
+});
+
+test('arguments that are wrong whatever Flow shows are an error at once, without the wait for the tab', async () => {
+  const { resolution, length, ...asked } = generation.asked;
+  const fresh = { ...asked, resolution: '2k', max_credits: 0, key: 'never used' };
+  const turn: Call['turn'] = () => assert.fail('waited for the tab');
+  for (const [wrong, problem] of [
+    [{ project: 'x' }, /is not a page of Flow/],
+    [{ start_frame: own }, /Only a video can begin with a picture/],
+    [{ type: 'video' as const, references: [own] }, /Only an image can be made after references/],
+    [{ references: [own, own] }, /twice/],
+    [{ length: 8 }, /An image has no length/],
+  ] as [Partial<GenerateArgs>, RegExp][])
+    await assert.rejects(flowGenerate(cfg, { ...fresh, ...wrong }, { turn, signal }), problem, JSON.stringify(wrong));
+  // A used key that asks for something else is one too
+  addGeneration(cfg, generation);
+  await assert.rejects(flowGenerate(cfg, { ...fresh, key: generation.key, count: 3 }, { turn, signal }), /another generation: count was 1\.[^]*can have spent its price/);
   dropGeneration(cfg, generation.key);
 });

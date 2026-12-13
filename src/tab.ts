@@ -1,6 +1,6 @@
 // The one Flow tab. Every tool does its work through inFlowTab, so the steps that all tools need (start the
 // browser, load the page, check the account, take a screenshot of a failure) exist once.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { connect, disconnect, flowTab, launchBrowser, loadFlow, PAGES, pathOf, readAccount, sleep, stopBrowser } from './browser.ts';
@@ -21,6 +21,8 @@ export type FlowTab = {
 };
 
 const ACCOUNT_SECONDS = 20;
+/** Screenshots can show the Google account, so only the newest ones are kept. */
+export const MAX_SCREENSHOTS = 50;
 const TURN_SECONDS = 40; // closing a browser that hangs takes about 10 s more, and MCP clients give up after 60 s
 
 /**
@@ -34,9 +36,7 @@ export async function inFlowTab<T>(
   work: (tab: FlowTab) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ): Promise<T> {
-  // A project's id comes from a caller, and a wrong one could lead the tab to another page or site
-  if (!PAGES.test(path))
-    throw new Error(`${JSON.stringify(path)} is not a page of Flow. flow_projects lists the ids of the projects`);
+  requirePage(path);
   const state = await launchBrowser(cfg);
   const browser = await connect(cfg);
   try {
@@ -76,6 +76,16 @@ export async function inFlowTab<T>(
     await disconnect(browser);
   }
 }
+
+/** A project's id comes from a caller, and a wrong one could lead the tab to another page or site. */
+function requirePage(path: string): string {
+  if (!PAGES.test(path))
+    throw new Error(`${JSON.stringify(path)} is not a page of Flow. flow_projects lists the ids of the projects`);
+  return path;
+}
+
+/** The page of a project. Tools check it before they wait for the tab, so a wrong id is an error at once. */
+export const projectPage = (project: string): string => requirePage(`/project/${project}`);
 
 async function requireAccount(page: Page): Promise<string> {
   // Google's sign-in link, which Flow's landing page has for someone who is signed out
@@ -136,8 +146,27 @@ async function saveScreenshot(cfg: FlowConfig, page: Page): Promise<string> {
   try {
     mkdirSync(cfg.screenshotsDir, { recursive: true, mode: 0o700 }); // they show the Google account
     await page.screenshot({ path, timeout: 10_000 });
+    pruneScreenshots(cfg.screenshotsDir);
     return `Screenshot: ${path}`;
   } catch (err) {
     return `No screenshot was saved: ${(err as Error).message.split('\n')[0]}`;
+  }
+}
+
+/** The name that saveScreenshot gives, such as 2026-12-12T12-00-00-000Z.png. Its order is that of the time. */
+const SCREENSHOT = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.png$/;
+
+/** Deletes all but the newest `keep` screenshots in `folder`, and nothing else. A file it can't delete stays: it never fails. */
+export function pruneScreenshots(folder: string, keep = MAX_SCREENSHOTS): void {
+  let names: string[];
+  try {
+    names = readdirSync(folder).filter((name) => SCREENSHOT.test(name)).sort();
+  } catch {
+    return;
+  }
+  for (const name of names.slice(0, Math.max(0, names.length - keep))) {
+    try {
+      unlinkSync(join(folder, name));
+    } catch {} // another process deleted it first, or it can't be deleted: the error that has a screenshot matters more
   }
 }
