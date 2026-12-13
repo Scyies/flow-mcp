@@ -55,19 +55,20 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
   let mine: Generation | undefined;
   try {
     const { project, prompt, start_frame, references, type, model, ratio, resolution, length, count } = asked;
+    const parts = partsOf(prompt, references?.length ?? 0);
+    const mentioned = references?.filter((_, i) => parts.includes(i));
     const wanted = { type, model, ratio, count, ...(resolution && { resolution }), ...(length && { length }) };
     return await withComposer(
       cfg,
       project,
       wanted,
-      { start_frame, references },
+      { start_frame, references, mentioned },
       async (tab, quoted) => {
         for (const name of ['resolution', 'length'] as const)
           if (asked[name] === null && quoted.quote[name] !== null)
             throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
         const total = quoted.quote.total_credits;
         if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-        const parts = partsOf(prompt, references?.length ?? 0);
         const credits = await compose(tab, parts, quoted.pictures, signal);
         if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
         // A person can click in the window too. So the page lets a start out only when the record is there (see click)
@@ -196,7 +197,9 @@ async function typePrompt(tab: Pick<FlowTab, 'page' | 'labels' | 'left'>, parts:
         getSelection()!.collapseToEnd();
       });
     if (typeof part === 'string') {
-      await page.keyboard.insertText(part); // in one piece: Enter would start the generation
+      // In one piece, as Enter would start the generation. But Flow's box drops line breaks that come without other text
+      if (part.trim() || !part.includes('\n')) await page.keyboard.insertText(part);
+      else for (const char of part) await (char === '\n' ? page.keyboard.press('Shift+Enter') : page.keyboard.insertText(char));
       continue;
     }
     // Flow opens its picker only for an @ that is typed after a space or at the start of a line

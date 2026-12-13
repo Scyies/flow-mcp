@@ -57,19 +57,21 @@ function requireAttachable({ type }: Wanted, { start_frame, references }: Attach
   if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
 }
 
-/** The quote for the settings that the composer shows, with Flow's price list that it was checked against, and the references that are attached. */
+/** The quote for the settings that the composer shows, with Flow's price list that it was checked against, and all references. */
 export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices; pictures: Picture[] };
 
 /**
  * Sets the composer, quotes it, does `work` with it, and leaves it as it was: meanwhile Flow can't save the settings, and
  * afterwards the page loads again with the earlier ones. So they are safe also when the browser or this server ends
  * halfway. Until `work` lets them, no request can leave that changes something. Answers with the quote and what `work` gives.
+ * `mentioned` are the references that `work` mentions in the prompt. Flow attaches a picture with its mention, so they
+ * aren't attached here, which saves about 1 s for each.
  */
 export async function withComposer<T extends object>(
   cfg: FlowConfig,
   project: string,
   wanted: Wanted,
-  { start_frame, references }: Attached = {},
+  { start_frame, references, mentioned = [] }: Attached & { mentioned?: string[] } = {},
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
@@ -107,7 +109,7 @@ export async function withComposer<T extends object>(
         await keepUnsaved(page);
         const quote = await setComposer(page, labels, wanted)
           .then(() => frame && attach(page, labels, frame))
-          .then(() => pictures && attachReferences(page, labels, pictures, prices))
+          .then(() => pictures && attachReferences(page, labels, pictures, prices, mentioned))
           .then(() => readQuote(page, labels, wanted, prices, { start_frame, references }))
           .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices, pictures: pictures ?? [] })) }))
           .catch(async (err) => {
@@ -217,15 +219,16 @@ async function attach(page: Page, labels: Labels, picture: Picture): Promise<voi
 
 /**
  * Puts the pictures in the composer as references, in this order, and opens the popup again. As for a first frame,
- * `claim` checks them in the request.
+ * `claim` checks them in the request. Those that the prompt mentions come with it, but the quote needs at least one.
  */
-async function attachReferences(page: Page, labels: Labels, pictures: Picture[], prices: Prices): Promise<void> {
+async function attachReferences(page: Page, labels: Labels, pictures: Picture[], prices: Prices, mentioned: string[]): Promise<void> {
   const { settings } = await readComposer(page, labels);
   requireRoom(prices, settings, pictures.length);
   if (settings.type === 'video') await chooseVideoType(page, /^\s*chrome_extension\s*$/, 'elements');
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
-  for (const [i, picture] of pictures.entries()) {
+  const others = pictures.filter(({ id }) => !mentioned.includes(id));
+  for (const [i, picture] of (others.length ? others : pictures.slice(0, 1)).entries()) {
     await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
     await pickPicture(page, labels, picture);
     await shown(box.locator('flow-ingredient-bar flow-image-ingredient-chip').nth(i), `the picture ${JSON.stringify(picture.title)} in the composer`, THIS_FILE);
