@@ -177,8 +177,8 @@ video, and the same pointer can be there more than once.
 - A mention changes the order of the pictures: Flow gets first those without a pointer, in the order of `references`, and then the
   others in the order of their last pointer. So don't use pointers and positions, such as "image 2", in one prompt. A position alone
   works for an image. For a video it is not safe: the wrong picture can be used.
-- Each pointer takes about a second of the call's 40. Ten pictures with five pointers fit, also while the computer is busy. When the
-  time runs out before the click, nothing was started and the key is free.
+- Each pointer takes up to a second or so of the call's 40. Ten pictures with five pointers fit, but a very busy computer can be too
+  slow for them. When the time runs out before the click, nothing was started and the key is free.
 
 `key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. Its record is written when the prompt
 is in the box, just before the click. Until then nothing can start a generation in that page, also when a person clicks in the window: that ends
