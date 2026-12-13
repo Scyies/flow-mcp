@@ -5,7 +5,7 @@
 // other entries of that menu can make a new, larger version, which can cost credits.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createWriteStream, linkSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { get } from 'node:https';
 import { join } from 'node:path';
@@ -196,7 +196,7 @@ export async function saveOriginal({ link, bytes, type, title, id }: Original, {
       giveName(part, path, overwrite);
       return { path, ...measured };
     } catch (err) {
-      if (existsSync(part)) rmSync(part);
+      rmSync(part, { force: true, maxRetries: 5 }); // Windows can still hold the file a moment after a failed write
       signal.throwIfAborted();
       const { code, message } = err as NodeJS.ErrnoException;
       throw new Error(`The ${type} was not saved: ${code === 'ECONNRESET' ? 'the connection broke off halfway' : message}`);
