@@ -3,7 +3,7 @@
 // process is its parent: the system then takes it away as soon as it ends, as it does with the real browser.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -41,7 +41,10 @@ const gone = (pid: number) => {
 async function fakeBrowser(version: object): Promise<number> {
   const { profileDir } = loadConfig().browser;
   rmSync(profileDir, { recursive: true, force: true });
-  const browser = `
+  const script = join(home, 'fake-browser.cjs');
+  writeFileSync(
+    script,
+    `
     const fs = require('node:fs'), path = require('node:path');
     const server = require('node:http').createServer((req, res) => res.end(${JSON.stringify(JSON.stringify(version))}));
     server.on('upgrade', () => {});
@@ -52,10 +55,12 @@ async function fakeBrowser(version: object): Promise<number> {
       else fs.symlinkSync('host-' + process.pid, path.join(dir, 'SingletonLock'));
       fs.writeFileSync(path.join(dir, 'pid.tmp'), String(process.pid));
       fs.renameSync(path.join(dir, 'pid.tmp'), path.join(dir, 'pid'));
-    });`;
+    });`,
+  );
+  // A file, not -e: Windows finds the browser by splitting the process list on line breaks
   const starter = `
     require('node:child_process')
-      .spawn(${JSON.stringify(chromeNamedNode())}, ['-e', ${JSON.stringify(browser)}, '--', ${JSON.stringify(`--user-data-dir=${profileDir}`)}], { detached: true, stdio: 'ignore' })
+      .spawn(${JSON.stringify(chromeNamedNode())}, [${JSON.stringify(script)}, '--', ${JSON.stringify(`--user-data-dir=${profileDir}`)}], { detached: true, stdio: 'ignore' })
       .unref();`;
   assert.equal(spawnSync(process.execPath, ['-e', starter]).status, 0);
   const file = join(profileDir, 'pid'); // written last
@@ -90,4 +95,5 @@ test('a browser that ends just before the signal to quit counts as stopped', asy
     return kill(target, signal);
   });
   assert.equal(await within(20, stopBrowser(loadConfig())), 'stopped');
+  assert.ok(gone(pid));
 });

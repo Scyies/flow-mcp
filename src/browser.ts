@@ -245,7 +245,7 @@ export async function stopBrowser(cfg: FlowConfig): Promise<'stopped' | 'not-run
   throw new Error('The browser still runs after it was killed');
 }
 
-/** False when the browser doesn't take the request, also when it doesn't answer it within 3 s: it hangs, so it gets a signal. */
+/** False when the browser doesn't take the request, also when its WebSocket doesn't open within 3 s: it hangs, so it gets a signal. */
 async function closeThroughPort(cfg: FlowConfig): Promise<boolean> {
   const url = (await whatAnswers(cfg))?.webSocketDebuggerUrl;
   if (!url) return false;
@@ -261,7 +261,6 @@ async function closeThroughPort(cfg: FlowConfig): Promise<boolean> {
       settle(true);
     };
     socket.onerror = () => settle(false); // such as a port that WebSocket refuses, like 6666
-    socket.onclose = () => settle(false);
   });
 }
 
