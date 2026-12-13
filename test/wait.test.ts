@@ -73,6 +73,8 @@ test('finds records by job, and an unknown job is an error that names the record
 let folders = 0;
 const newFolder = () => ({ generationsDir: join(home, `records-${folders++}`) }) as never;
 const paid: Generation = { ...submitted, key: 'paid', job: 'PAID' };
+/** All outputs of the click are ready in the project. */
+const ready = (generation: Generation) => generation.media_ids!.map((id) => out(id, 'success'));
 
 test('a job that this process has seen is read from its own file, without a look at the others', { skip: (process.platform === 'win32' || process.getuid?.() === 0) && 'needs a folder that can be read only by name' }, () => {
   const cfg = newFolder();
@@ -81,7 +83,7 @@ test('a job that this process has seen is read from its own file, without a look
   chmodSync((cfg as { generationsDir: string }).generationsDir, 0o300); // its files can be opened, and not listed
   try {
     assert.deepEqual(findGenerations(cfg, [paid.job, submitted.job]).map(({ key }) => key), ['paid', 'shot-1']);
-    assert.equal(creditsForOne(cfg, paid.job), 10);
+    assert.equal(creditsForOne(cfg, paid.job, ready), 10);
     assert.throws(() => findGenerations(cfg, ['NEW']), /EACCES/); // a job that it hasn't seen is looked for in all files
   } finally {
     chmodSync((cfg as { generationsDir: string }).generationsDir, 0o700);
@@ -94,8 +96,8 @@ test('a record that another process wrote is found', () => {
   const { generationsDir } = cfg as { generationsDir: string };
   writeFileSync(join(generationsDir, 'other.json'), JSON.stringify(paid));
   assert.equal(findGenerations(cfg, [paid.job])[0].key, 'paid');
-  assert.equal(creditsForOne(newFolder(), paid.job), null);
-  assert.equal(creditsForOne(cfg, paid.job), 10);
+  assert.equal(creditsForOne(newFolder(), paid.job, ready), null);
+  assert.equal(creditsForOne(cfg, paid.job, ready), 10);
 });
 
 test('a record that another process removed or replaced is not taken from memory', () => {
@@ -106,7 +108,7 @@ test('a record that another process removed or replaced is not taken from memory
   const [file] = readdirSync(generationsDir);
   rmSync(join(generationsDir, file));
   assert.throws(() => findGenerations(cfg, [paid.job]), /There is no job "PAID"/);
-  assert.equal(creditsForOne(cfg, paid.job), null);
+  assert.equal(creditsForOne(cfg, paid.job, ready), null);
   // The same key, used again for another click after its record was dropped
   addGeneration(cfg, paid);
   writeFileSync(join(generationsDir, file), JSON.stringify({ ...paid, job: 'AGAIN' }));
@@ -124,7 +126,7 @@ test('what this process remembers follows its own changes of the records', () =>
   addGeneration(cfg, paid);
   updateGeneration(cfg, { ...paid, credits_after: 90 });
   assert.equal(findGenerations(cfg, [paid.job])[0].credits_after, 90);
-  assert.equal(creditsForOne(cfg, paid.job), 'unknown');
+  assert.equal(creditsForOne(cfg, paid.job, ready), 'unknown');
   dropGeneration(cfg, paid.key);
   assert.throws(() => findGenerations(cfg, [paid.job]), /There is no job/);
   assert.equal(readGeneration(cfg, paid.key), null);
@@ -141,14 +143,24 @@ test('the credits of one output agree with flow_wait when another output of its 
   assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'success')), 10);
   assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'pending')), 10);
   assert.equal(creditsForOne(cfg, free.job, outputs('success', 'failed')), 0);
-  assert.equal(creditsForOne(cfg, paid.job), 10); // nobody looked at the project
+});
+
+test('the credits of one output agree with flow_wait for a click whose answer was lost and another output failed', () => {
+  const cfg = newFolder();
+  const lost: Generation = { ...clicked, credits_after: 80 }; // the balance fell by its price
+  addGeneration(cfg, lost);
+  const outputs = () => [out('a', 'success'), out('b', 'failed')];
+  const waited = reportOn(foundOutputs(cfg, lost, outputs()), outputs(), minutes(1)).credits_spent;
+  assert.equal(waited, 'unknown');
+  updateGeneration(cfg, lost); // as before flow_wait looked
+  assert.equal(creditsForOne(cfg, lost.job, outputs), waited);
 });
 
 test('an output that no click made, such as an upload, never makes it read the records', () => {
   const notAFolder = join(home, 'a-file');
   writeFileSync(notAFolder, '');
-  assert.equal(creditsForOne({ generationsDir: notAFolder } as never, null), null);
-  assert.throws(() => creditsForOne({ generationsDir: notAFolder } as never, 'JOB'), /ENOTDIR/);
+  assert.equal(creditsForOne({ generationsDir: notAFolder } as never, null, ready), null);
+  assert.throws(() => creditsForOne({ generationsDir: notAFolder } as never, 'JOB', ready), /ENOTDIR/);
 });
 
 const signal = new AbortController().signal;

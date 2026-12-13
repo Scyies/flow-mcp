@@ -236,11 +236,12 @@ test('a key has one record, which only its owner can read', () => {
 test('one of several outputs has cost its part of the price', () => {
   const paid: Generation = { ...generation, asked: { ...generation.asked, count: 2 }, total_credits: 20, state: 'submitted', credits_after: 825 };
   addGeneration(cfg, paid);
-  assert.equal(creditsForOne(cfg, id), 10);
+  const ready = () => [{ media_id: 'a', state: 'success' }, { media_id: 'b', state: 'success' }];
+  assert.equal(creditsForOne(cfg, id, ready), 10);
   updateGeneration(cfg, { ...paid, credits_after: 800 });
-  assert.equal(creditsForOne(cfg, id), 'unknown');
-  assert.equal(creditsForOne(cfg, own), null);
-  assert.equal(creditsForOne(cfg, null), null);
+  assert.equal(creditsForOne(cfg, id, ready), 'unknown');
+  assert.equal(creditsForOne(cfg, own, ready), null);
+  assert.equal(creditsForOne(cfg, null, ready), null);
   dropGeneration(cfg, generation.key);
 });
 
