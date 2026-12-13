@@ -145,7 +145,7 @@ export async function askForProject(page: Page, labels: Labels, load: FlowTab['l
     ]).catch(() => {});
     asked.openedId = projectIdOf(page.url());
   } finally {
-    // The list of projects that comes next goes out unchanged
+    // Once this ends, isRenamed must not catch other requests about "projects/*", such as those of the page that loads next
     await page.unroute(/\/batchexecute\?/, handler).catch(() => {});
   }
 }

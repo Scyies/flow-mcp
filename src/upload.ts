@@ -293,7 +293,8 @@ export function guardUpload(picture: string): void {
     const stop = new AbortController();
     ends.add(() => stop.abort());
     try {
-      // Flow's page can end the request too, with its own signal
+      // Flow's page can end the request too, with its own signal. Then upload.answer is '', so the call goes on as for a
+      // lost answer (LOST), and canStillShow lets the next call look for the item first
       const own = args[1]?.signal ?? (args[0] instanceof Request ? args[0].signal : null);
       const answer = await sendPicture(args[0], { ...args[1], signal: own ? AbortSignal.any([own, stop.signal]) : stop.signal });
       void answer.clone().text().then((text) => (upload.answer = text), () => (upload.answer = ''));
