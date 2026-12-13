@@ -182,15 +182,19 @@ async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal:
   const { page } = tab;
   let typed = 0;
   // A person's click empties the box. Flow's request can stay away then: it asks for a token first, and that can't leave either
-  const isEmptied = async () =>
-    parts.slice(0, typed).some((part) => typeof part === 'number' || part.trim()) &&
-    (await promptBox(page).evaluate((box) => !box.textContent?.trim(), undefined, { timeout: 1_000 }).catch(() => false));
+  const isEmptied = async () => {
+    const before = parts.slice(0, typed);
+    const mentions = before.filter((part) => typeof part === 'number').length;
+    if (!mentions && !before.join('').trim()) return false;
+    const isWhole = (box: Element, mentions: number) => !!box.textContent?.trim() && box.querySelectorAll('[data-mention-id]').length >= mentions;
+    return !(await promptBox(page).evaluate(isWhole, mentions, { timeout: 1_000 }).catch(() => true));
+  };
   try {
     await hold(page);
-    for (; typed < parts.length; typed++) {
+    while (typed < parts.length) {
       requireTime(tab, signal);
-      if (await isEmptied()) throw new Error('The rest of the prompt was not typed');
-      await typePart(tab, parts, typed, pictures);
+      await typePart(tab, parts, typed++, pictures);
+      if (await isEmptied()) throw new Error('What was typed before is gone');
     }
     const credits = await readCredits(page);
     await requireClickable(tab, signal);
