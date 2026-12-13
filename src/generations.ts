@@ -32,8 +32,25 @@ export const keyUsed = (message: string, { key, job, state, account, total_credi
       "That click can have spent its price, so don't use a new key to repeat it. This call did not click again.",
   );
 
-const fileOf = (cfg: FlowConfig, key: string) =>
-  join(cfg.generationsDir, `${createHash('sha256').update(key).digest('hex')}.json`); // a key can have any letters
+const nameOf = (key: string) => `${createHash('sha256').update(key).digest('hex')}.json`; // a key can have any letters
+const fileOf = (cfg: FlowConfig, key: string) => join(cfg.generationsDir, nameOf(key));
+
+/**
+ * The file of each job that this process has seen, by folder, so that flow_wait and flow_download read one record and
+ * not all of them. Only a hint: another process can add, change or remove records, so a job that isn't here, or whose
+ * file says something else now, is looked for in all files.
+ */
+const filesOfJobs = new Map<string, Map<string, string>>();
+
+function jobsIn(cfg: FlowConfig): Map<string, string> {
+  let files = filesOfJobs.get(cfg.generationsDir);
+  if (!files) filesOfJobs.set(cfg.generationsDir, (files = new Map()));
+  return files;
+}
+
+function remember(cfg: FlowConfig, generation: Generation | null, name: string): void {
+  if (typeof generation?.job === 'string') jobsIn(cfg).set(generation.job, name);
+}
 
 export function readGeneration(cfg: FlowConfig, key: string): Generation | null {
   let text: string;
@@ -43,17 +60,21 @@ export function readGeneration(cfg: FlowConfig, key: string): Generation | null 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
+  let generation: Generation | null;
   try {
-    return JSON.parse(text);
+    generation = JSON.parse(text);
   } catch {
     throw new Error(`The record of this key can't be read: ${fileOf(cfg, key)}. A click with it can have spent credits. Look at flow_assets and the balance before you use a new key`);
   }
+  remember(cfg, generation, nameOf(key));
+  return generation;
 }
 
 /** Writes the record of a new key. Fails when the key has one. */
 export function addGeneration(cfg: FlowConfig, generation: Generation): void {
   mkdirSync(cfg.generationsDir, { recursive: true, mode: 0o700 }); // it has prompts and the account
   write(fileOf(cfg, generation.key), generation, 'wx');
+  remember(cfg, generation, nameOf(generation.key));
 }
 
 /** Replaces the record in one step, so it is never cut off. */
@@ -61,25 +82,46 @@ export function updateGeneration(cfg: FlowConfig, generation: Generation): void 
   const file = fileOf(cfg, generation.key);
   write(`${file}.new`, generation, 'w');
   renameSync(`${file}.new`, file);
+  remember(cfg, generation, nameOf(generation.key));
 }
 
-/** The records of these jobs, in the same order. */
+/** The records of these jobs, in the same order. Reads all records only when one of the jobs is new to this process. */
 export function findGenerations(cfg: FlowConfig, jobs: string[]): Generation[] {
-  const { generations, broken } = readAll(cfg);
-  return jobs.map((id) => {
-    const generation = generations.find(({ job }) => job === id);
+  const known = jobs.map((job) => recordOf(cfg, job));
+  const all = known.includes(null) ? readAll(cfg) : null;
+  return jobs.map((id, i) => {
+    const generation = known[i] ?? all?.generations.find(({ job }) => job === id);
     if (generation) return generation;
-    const maybe = broken.length ? ` These records in ${cfg.generationsDir} can't be read: ${broken.join(', ')}` : '';
+    const maybe = all?.broken.length ? ` These records in ${cfg.generationsDir} can't be read: ${all.broken.join(', ')}` : '';
     throw new Error(`There is no job ${JSON.stringify(id)}. flow_generate gives the id of a job, and only jobs that this server started are known.${maybe}`);
   });
 }
 
-/** What one output of this job has cost: all outputs of a click have the same price. null when this server has no record of the job. */
-export function creditsForOne(cfg: FlowConfig, job: string | null): number | 'unknown' | null {
-  const generation = readAll(cfg).generations.find((generation) => generation.job === job);
+/**
+ * What one output of this job has cost: all outputs of a click have the same price. null when this server has no record
+ * of the job. `outputsOf` gives what the project has of the job, so it is unknown in the same cases as in flow_wait, such
+ * as when another output of a paid click failed.
+ */
+export function creditsForOne(cfg: FlowConfig, job: string | null, outputsOf: (generation: Generation) => Output[]): number | 'unknown' | null {
+  if (!job) return null; // such as an upload
+  const generation = recordOf(cfg, job) ?? readAll(cfg).generations.find((generation) => generation.job === job);
   if (!generation) return null;
-  const spent = creditsSpent(generation);
+  const outputs = outputsOf(generation);
+  const spent = reportOn(foundOutputs(cfg, generation, outputs), outputs).credits_spent;
   return spent === 'unknown' ? spent : spent / generation.asked.count;
+}
+
+/** The record of a job from the file that it had when this process last saw it, or null when it isn't there any more. */
+function recordOf(cfg: FlowConfig, job: string): Generation | null {
+  const files = jobsIn(cfg);
+  const name = files.get(job);
+  if (name === undefined) return null;
+  try {
+    const generation: Generation = JSON.parse(readFileSync(join(cfg.generationsDir, name), 'utf8'));
+    if (generation?.job === job) return generation;
+  } catch {} // gone or cut off: readAll looks, and names a file that it can't read
+  files.delete(job);
+  return null;
 }
 
 function readAll(cfg: FlowConfig) {
@@ -87,7 +129,9 @@ function readAll(cfg: FlowConfig) {
   const broken: string[] = [];
   const generations = files.flatMap((name): Generation[] => {
     try {
-      return [JSON.parse(readFileSync(join(cfg.generationsDir, name), 'utf8'))];
+      const generation: Generation = JSON.parse(readFileSync(join(cfg.generationsDir, name), 'utf8'));
+      remember(cfg, generation, name);
+      return [generation];
     } catch {
       broken.push(name);
       return [];
@@ -158,7 +202,11 @@ export function creditsSpent({ state, total_credits, credits_before, credits_aft
 }
 
 /** Only for a click whose request certainly never left. */
-export const dropGeneration = (cfg: FlowConfig, key: string): void => rmSync(fileOf(cfg, key));
+export function dropGeneration(cfg: FlowConfig, key: string): void {
+  rmSync(fileOf(cfg, key));
+  const files = jobsIn(cfg);
+  for (const [job, name] of files) if (name === nameOf(key)) files.delete(job);
+}
 
 function write(file: string, generation: Generation, flag: 'w' | 'wx'): void {
   const fd = openSync(file, flag, 0o600);

@@ -132,8 +132,9 @@ test('start closes the browser again when its port never opens', () => {
     `echo $$ > '${pidFile}'; exec sleep 60`,
     `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 60_000);`,
   );
-  const { code, err } = run('browser:start', { cwd: checkout, env });
-  assert.match(err, /^error: The browser did not open port \d+ within 15 s\n$/);
+  // The real limit is 15 s: test/shared-tab.test.ts checks it
+  const { code, err } = run('browser:start', { cwd: checkout, env: { ...env, FLOW_MCP_TEST_PORT_SECONDS: '1' } });
+  assert.match(err, /^error: The browser did not open port \d+ within 1 s\n$/);
   assert.equal(code, 1);
   assert.throws(() => process.kill(Number(readFileSync(pidFile, 'utf8')), 0), /ESRCH/);
 });

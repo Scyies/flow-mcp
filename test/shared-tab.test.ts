@@ -1,7 +1,7 @@
 // Several calls, several processes and one tab: who waits, for how long, and what happens when one of them dies.
 // Another process holds the tab here. Nothing needs a browser; live behaviour is checked by hand against Flow.
 import assert from 'node:assert/strict';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const PORT = '9446'; // nothing listens there
+const PROJECT = '123e4567-e89b-12d3-a456-426614174000';
 const src = join(import.meta.dirname, '..', 'src');
 const srcUrl = pathToFileURL(src).href; // for scripts: a Windows path is no URL, and its \ would be escapes
 const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith('FLOW_MCP_'));
@@ -46,9 +47,9 @@ async function connect(env: Record<string, string>) {
   const client = new Client({ name: 'test', version: '0' });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(src, 'server.ts')], env }));
   after(() => client.close());
-  return async (name: string) => {
+  return async (name: string, args: Record<string, unknown> = {}) => {
     const start = Date.now();
-    const { content } = await client.callTool({ name, arguments: {} });
+    const { content } = await client.callTool({ name, arguments: args });
     return { text: (content as { text: string }[])[0].text, seconds: (Date.now() - start) / 1000 };
   };
 }
@@ -99,15 +100,56 @@ test('calls of one process go in the order they came', async () => {
   assert.deepEqual(order, names.map((name, i) => `${i} ${name}`));
 });
 
-test('a wait ends before an MCP client gives up, and the error says who has the tab', async () => {
-  const env = newHome();
+test('a wait ends after its limit, and the error says who has the tab', async () => {
+  const env = { ...newHome(), FLOW_MCP_TEST_WAIT_SECONDS: '2' }; // the real limit is 30 s: see the next test
   await holdTab(env);
   const [one, two] = await Promise.all([connect(env), connect(env)]);
   for (const { text, seconds } of await Promise.all([one('flow_status'), one('flow_stop'), two('flow_stop')])) {
-    assert.match(text, /^The Flow tab is in use: setup is waiting for the sign-in, process \d+\..*Try again/);
+    assert.match(text, /^The Flow tab is in use: setup is waiting for the sign-in, process \d+\. Waited 2 s.*Try again/);
     assert.match(text, /This call spent no credits\.$/);
-    assert.ok(seconds > 25 && seconds < 35, `waited ${seconds} s`);
+    assert.ok(seconds > 1.5 && seconds < 6, `waited ${seconds} s`);
   }
+});
+
+test('the real limits end before an MCP client gives up: 30 s for the tab, 15 s for the port of a new browser', () => {
+  const script = `
+    const { WAIT_SECONDS } = await import('${srcUrl}/tab-lock.ts');
+    const { PORT_SECONDS } = await import('${srcUrl}/browser.ts');
+    console.log(WAIT_SECONDS, PORT_SECONDS);`;
+  const { stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: newHome(), encoding: 'utf8' });
+  assert.equal(stdout, '30 15\n', stderr);
+});
+
+test('arguments that are wrong whatever Flow shows fail at once, also while another process has the tab', async () => {
+  const env = newHome();
+  await holdTab(env);
+  const call = await connect(env);
+  const file = join(env.FLOW_MCP_HOME, 'a.png');
+  writeFileSync(file, 'x');
+  const quote = { project: PROJECT, count: 1 };
+  const generation = { ...quote, prompt: 'x', model: 'm', ratio: '9:16', max_credits: 0, key: 'new' };
+  for (const [name, args, error] of [
+    ['flow_assets', { project: 'my-project' }, /^"\/project\/my-project" is not a page of Flow\. flow_projects/],
+    ['flow_download', { project: '../x', media_id: 'a', folder: env.FLOW_MCP_HOME }, /is not a page of Flow/],
+    ['flow_upload', { project: 'x', file }, /is not a page of Flow/],
+    ['flow_quote', { ...quote, project: 'x', type: 'video' }, /is not a page of Flow/],
+    ['flow_quote', { ...quote, type: 'image', start_frame: 'a' }, /^Only a video can begin with a picture/],
+    ['flow_quote', { ...quote, type: 'video', references: ['a'] }, /^Only an image can be made after references/],
+    ['flow_quote', { ...quote, type: 'video', start_frame: 'a', references: ['b'] }, /^Only an image can be made after references/],
+    ['flow_quote', { ...quote, type: 'image', length: 8 }, /^An image has no length/],
+    ['flow_quote', { ...quote, type: 'image', references: ['a', 'b', 'a'] }, /^references has the media id "a" twice/],
+    ['flow_generate', { ...generation, type: 'image', start_frame: 'a' }, /^Only a video can begin with a picture/],
+    ['flow_generate', { ...generation, project: 'x', type: 'video' }, /is not a page of Flow/],
+  ] as const) {
+    const { text, seconds } = await call(name, args);
+    assert.match(text, error, name);
+    assert.match(text, /This call spent no credits\.$/);
+    assert.ok(seconds < 1, `${name} waited ${seconds} s`);
+  }
+  // The same call with good arguments waits for the tab
+  const waits = call('flow_quote', { ...quote, type: 'image' });
+  waits.catch(() => {}); // the connection closes before the answer comes
+  assert.equal(await within(1.5, waits), 'too late');
 });
 
 test("the limit doesn't count the time that calls of the same process take", async () => {
@@ -159,7 +201,7 @@ for (const how of ['the closed connection', 'SIGTERM'] as const)
     const { server, callTool, ended } = await rawServer(env);
     const file = join(env.FLOW_MCP_HOME, 'a.png');
     writeFileSync(file, 'x');
-    callTool(1, 'flow_upload', { project: 'p', file });
+    callTool(1, 'flow_upload', { project: PROJECT, file });
     assert.equal(await within(1, ended), 'too late');
     if (how === 'SIGTERM') server.kill('SIGTERM');
     else server.stdin.end();

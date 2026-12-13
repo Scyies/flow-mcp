@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, flowGenerate, outcomeOf, watchGenerations } from '../src/generate.ts';
+import { claim, click, flowGenerate, outcomeOf, release, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import type { Call } from '../src/tab-lock.ts';
 
@@ -181,7 +181,28 @@ test('finds the outputs of a click in the project by its id', () => {
   assert.deepEqual(outputsOf(data, { job: 'other', media_ids: ['d'] }), [{ media_id: 'd', state: null }]);
   assert.deepEqual(outputsOf(data, { job: id }), [{ media_id: 'a', state: 'success' }, { media_id: 'c', state: 'pending' }]);
   assert.deepEqual(outputsOf([], { job: id }), []);
+  assert.deepEqual(outputsOf([null, [], []], { job: id }), []);
   assert.deepEqual(['b', 'd', 'x'].map((media) => jobOf(data, media)), [own, null, null]);
+  const trashed = [null, [['w', null, null, ['title', now, true, null, 'a', id]]], [medium('a', 3)]];
+  assert.deepEqual(outputsOf(trashed, { job: id }), [{ media_id: 'a', state: 'success' }]);
+});
+
+test('a project in another shape is an error when the server looks for the outputs of a click, never an empty list', () => {
+  const now = [Math.floor(Date.now() / 1000), 0];
+  const medium = [id, project, 'w', null, null, [[now[0]], null, null, null, null, null, null, null, [3]], [1]];
+  const item: unknown[] = ['w', null, null, ['title', now, null, null, id, id]];
+  const shifted = (list: unknown[], at: number) => list.toSpliced(at, 0, null);
+  for (const [what, answer] of Object.entries({
+    null: null,
+    'an object': {},
+    'items without facts': [null, [['w', null, null]], [medium]],
+    'items in another field': [null, null, [medium], [item]],
+    'media in another field': [null, [item], null, [medium]],
+    'media with other ids': [null, [item], [[own, ...medium.slice(1)]]],
+    'a new field before the media id': [null, [item.with(3, shifted(item[3] as unknown[], 4))], [medium]],
+    'a new field before the facts of a medium': [null, [item], [shifted(medium, 5)]],
+  }))
+    assert.throws(() => outputsOf(answer, { job: id }), /Flow sends what is in a project in a new way \(.+\)\. Correct outputsOf in src\/assets\.ts/, what);
 });
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
@@ -215,11 +236,12 @@ test('a key has one record, which only its owner can read', () => {
 test('one of several outputs has cost its part of the price', () => {
   const paid: Generation = { ...generation, asked: { ...generation.asked, count: 2 }, total_credits: 20, state: 'submitted', credits_after: 825 };
   addGeneration(cfg, paid);
-  assert.equal(creditsForOne(cfg, id), 10);
+  const ready = () => [{ media_id: 'a', state: 'success' }, { media_id: 'b', state: 'success' }];
+  assert.equal(creditsForOne(cfg, id, ready), 10);
   updateGeneration(cfg, { ...paid, credits_after: 800 });
-  assert.equal(creditsForOne(cfg, id), 'unknown');
-  assert.equal(creditsForOne(cfg, own), null);
-  assert.equal(creditsForOne(cfg, null), null);
+  assert.equal(creditsForOne(cfg, id, ready), 'unknown');
+  assert.equal(creditsForOne(cfg, own, ready), null);
+  assert.equal(creditsForOne(cfg, null, ready), null);
   dropGeneration(cfg, generation.key);
 });
 
@@ -259,4 +281,174 @@ test('a used key is an error that names the earlier click, also when the tab nev
   addGeneration(cfg, generation);
   await assert.rejects(flowGenerate(cfg, again, { turn, signal }), /in use\nThe key "shot 1.*was clicked on[^]*can have spent its price/);
   dropGeneration(cfg, generation.key);
+});
+
+test('arguments that are wrong whatever Flow shows are an error at once, without the wait for the tab', async () => {
+  const { resolution, length, ...asked } = generation.asked;
+  const fresh = { ...asked, resolution: '2k', max_credits: 0, key: 'never used' };
+  const turn: Call['turn'] = () => assert.fail('waited for the tab');
+  for (const [wrong, problem] of [
+    [{ project: 'x' }, /is not a page of Flow/],
+    [{ start_frame: own }, /Only a video can begin with a picture/],
+    [{ type: 'video' as const, references: [own] }, /Only an image can be made after references/],
+    [{ references: [own, own] }, /twice/],
+    [{ length: 8 }, /An image has no length/],
+  ] as [Partial<GenerateArgs>, RegExp][])
+    await assert.rejects(flowGenerate(cfg, { ...fresh, ...wrong }, { turn, signal }), problem, JSON.stringify(wrong));
+  // A used key that asks for something else is one too
+  addGeneration(cfg, generation);
+  await assert.rejects(flowGenerate(cfg, { ...fresh, key: generation.key, count: 3 }, { turn, signal }), /another generation: count was 1\.[^]*can have spent its price/);
+  dropGeneration(cfg, generation.key);
+});
+
+type Send = (body?: string) => Promise<Response>;
+type FlowTabOptions = {
+  left?: () => number;
+  unroute?: (send: Send) => unknown;
+  clicked?: (send: Send) => unknown;
+  evaluating?: (args: unknown, send: Send) => Promise<unknown>;
+};
+
+/**
+ * Flow's tab around the click. Its page runs the watcher and answers the balance and a generation as Flow did on
+ * 2026-12-12. `clicked` is what Flow's page does on a click of its button, and `left` how long the turn still has.
+ */
+function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, evaluating = async () => {} }: FlowTabOptions = {}) {
+  const sent: string[] = [];
+  const media = '123e4567-e89b-12d3-a456-426614174002';
+  const answers: Record<string, string> = {
+    nzlxg: answer(['wrb.fr', 'nzlxg', '[845]']),
+    Z9cAtf: answer(['wrb.fr', 'Z9cAtf', JSON.stringify([[[media, project]], []])]),
+  };
+  const window: any = {
+    projectRequest: { url: 'https://flow.google.com/_/data/batchexecute?rpcids=Zzl0ze', headers: [], body: 'f.req=x' },
+    fetch: async (...args: [Request]) => {
+      const procedure = new URL(new Request(...args).url).searchParams.get('rpcids')!;
+      sent.push(procedure);
+      return new Response(answers[procedure] ?? 'the answer');
+    },
+  };
+  // As the page runs them: from their text, with only what the page has
+  const scope = { window, location: { origin: 'https://flow.google.com' }, fetch: (...args: [Request]) => window.fetch(...args) };
+  const run = (work: Function, ...args: unknown[]) => new Function(...Object.keys(scope), `return ${work}`)(...Object.values(scope))(...args);
+  run(watchGenerations, ['nzlxg'], claim);
+  const send: Send = (body = images(image())) => window.fetch('https://flow.google.com/_/data/batchexecute?rpcids=Z9cAtf', { method: 'POST', body });
+  // The button that starts a generation is the one that the server finds by its role
+  const button = { waitFor: async () => {}, click: async (options?: { trial?: boolean }) => void (options?.trial || clicked(send)) };
+  const locator = {
+    waitFor: async () => {},
+    click: async () => {},
+    getByRole: () => button,
+    getByLabel: () => locator,
+    evaluateAll: async () => ['Google Account: One (one@example.com)'],
+  };
+  const page = {
+    evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, args)),
+    unroute: async () => void (await unroute(send)),
+    keyboard: { press: async () => {}, insertText: async () => {} },
+    locator: () => locator,
+  };
+  let extended = 0;
+  const tab = { page, labels: { composer: { generate: 'Gerar' } }, account: 'one@example.com', left, extend: () => void extended++ } as never;
+  const arm = () => void (window.flowGeneration = { ...anImage, procedure: 'Z9cAtf', state: 'ready' });
+  return { tab, page: page as never, window, sent, send, arm, extended: () => extended, media };
+}
+
+test('from the moment the routes go until a generation is armed, the page lets none out, and the balance leaves', async () => {
+  let person: Promise<unknown> | undefined;
+  const { page, sent, send } = flowTab({ unroute: (send) => void (person = send(images(image([[['mine']]])))) });
+  assert.equal(await release(page), 845);
+  await assert.rejects(person!, /No generation is armed yet/);
+  // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
+  await assert.rejects(send(), /No generation is armed yet/);
+  assert.deepEqual(sent, ['nzlxg']);
+});
+
+const NO_REQUEST = "The server saw no request of Flow's page after the click";
+
+/** Runs `click` on a clock that the test moves on by 100 ms at a time. Gives its outcome and how long it took. */
+async function clickOn(t: TestContext, tab: never, signal = new AbortController().signal) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  let outcome: any;
+  void click(tab, prompt, signal).then((settled) => (outcome = settled));
+  while (!outcome) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+  }
+  return { outcome, took: Date.now() };
+}
+
+test("a click whose request Flow answers is submitted, and the steps after it get the turn's whole time again", async (t) => {
+  const { tab, arm, media, extended } = flowTab({ clicked: (send) => void send() });
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  assert.deepEqual(outcome, { state: 'submitted', media_ids: [media] });
+  assert.ok(took < 1_000, `took ${took} ms`);
+  assert.equal(extended(), 1);
+});
+
+test('when no request leaves the page after the click, none can leave after the server gives up', async (t) => {
+  const { tab, window, sent, send, arm, extended } = flowTab();
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  // Flow may have sent it in another way, so the key stays used
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.ok(took >= 18_000 && took < 19_000, `took ${took} ms`);
+  await assert.rejects(send());
+  assert.deepEqual(sent, []);
+  assert.equal(window.flowGeneration.state, 'stopped');
+  assert.equal(extended(), 1);
+});
+
+test('a request that leaves just as the server gives up is what the click did', async (t) => {
+  const evaluating = async (args: unknown, send: Send) => {
+    if (args !== NO_REQUEST) return;
+    await send();
+    await new Promise(setImmediate); // Flow's answer comes in
+  };
+  const { tab, arm, media } = flowTab({ evaluating });
+  arm();
+  assert.deepEqual((await clickOn(t, tab)).outcome, { state: 'submitted', media_ids: [media] });
+});
+
+test('the wait for Flow\'s answer ends before the time limit of the call closes the browser', async (t) => {
+  const { tab, window, arm, extended } = flowTab({ left: () => 12_000 - Date.now() });
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.ok(12_000 - took >= 1_500, `took ${took} ms of the 12 s that were left`);
+  assert.equal(window.flowGeneration.state, 'stopped');
+  assert.equal(extended(), 1);
+});
+
+test('with too little time left to see what a click does, there is no click, and the key can be used again', async (t) => {
+  let clicks = 0;
+  const { tab, window, arm } = flowTab({ left: () => 9_000, clicked: () => clicks++ });
+  arm();
+  const { outcome } = await clickOn(t, tab);
+  assert.equal(outcome.state, 'stopped');
+  assert.match(outcome.reason, /time/);
+  assert.equal(clicks, 0);
+  assert.equal(window.flowGeneration.state, 'stopped');
+});
+
+test('an abort after the click does not drop the key', async (t) => {
+  const client = new AbortController();
+  const { tab, window, arm } = flowTab({ clicked: () => client.abort() });
+  arm();
+  const { outcome } = await clickOn(t, tab, client.signal);
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.equal(window.flowGeneration.state, 'stopped');
+});
+
+test('a refusal from claim just as the wait ends keeps its own reason', async (t) => {
+  const evaluating = async (args: unknown, send: Send) => {
+    if (args !== NO_REQUEST) return;
+    await send(images(image([[['wrong prompt']]]))).catch(() => {});
+  };
+  const { tab, arm } = flowTab({ evaluating });
+  arm();
+  const { outcome } = await clickOn(t, tab);
+  assert.equal(outcome.state, 'stopped');
+  assert.match(outcome.reason, /another prompt/);
 });

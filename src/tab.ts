@@ -1,6 +1,6 @@
 // The one Flow tab. Every tool does its work through inFlowTab, so the steps that all tools need (start the
 // browser, load the page, check the account, take a screenshot of a failure) exist once.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from 'playwright-core';
 import { connect, disconnect, flowTab, launchBrowser, loadFlow, PAGES, pathOf, readAccount, sleep, stopBrowser } from './browser.ts';
@@ -18,9 +18,13 @@ export type FlowTab = {
   screenshot: () => Promise<string>;
   /** Starts the time limit of `work` again. For work that can take long and has just seen that the page still answers. */
   extend: () => void;
+  /** The ms until the time limit of `work` closes the browser. */
+  left: () => number;
 };
 
 const ACCOUNT_SECONDS = 20;
+/** Screenshots can show the Google account, so only the newest ones are kept. */
+export const MAX_SCREENSHOTS = 50;
 const TURN_SECONDS = 40; // closing a browser that hangs takes about 10 s more, and MCP clients give up after 60 s
 
 /**
@@ -34,9 +38,7 @@ export async function inFlowTab<T>(
   work: (tab: FlowTab) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ): Promise<T> {
-  // A project's id comes from a caller, and a wrong one could lead the tab to another page or site
-  if (!PAGES.test(path))
-    throw new Error(`${JSON.stringify(path)} is not a page of Flow. flow_projects lists the ids of the projects`);
+  requirePage(path);
   const state = await launchBrowser(cfg);
   const browser = await connect(cfg);
   try {
@@ -47,14 +49,16 @@ export async function inFlowTab<T>(
     const load = (to: string) => loadFlow(page, to, cfg.language);
     const screenshot = () => (picture ??= saveScreenshot(cfg, page));
     const limit = setTimeout(() => (closing = stopBrowser(cfg).catch(() => {})), TURN_SECONDS * 1000);
-    const extend = () => void (closing || limit.refresh());
+    let end = Date.now() + TURN_SECONDS * 1000;
+    const extend = () => void (closing || (limit.refresh(), (end = Date.now() + TURN_SECONDS * 1000)));
+    const left = () => (closing ? 0 : end - Date.now());
     try {
       await prepare?.(page);
       await load(path);
       const account = await requireAccount(page);
       const labels = await labelsFor(page, cfg.language);
       const whatsNew = await closeWhatsNewWhenItAppears(page, labels);
-      return await work({ browser: state, page, account, labels, load, screenshot, extend }).catch(async (err: Error) => {
+      return await work({ browser: state, page, account, labels, load, screenshot, extend, left }).catch(async (err: Error) => {
         // With a time limit, so a page that hangs still gives its own error
         const isOpen = await Promise.race([whatsNew.isVisible().catch(() => false), sleep(2_000)]);
         const [reason] = err.message.split('\n');
@@ -77,15 +81,29 @@ export async function inFlowTab<T>(
   }
 }
 
-async function requireAccount(page: Page): Promise<string> {
+/** A project's id comes from a caller, and a wrong one could lead the tab to another page or site. */
+function requirePage(path: string): string {
+  if (!PAGES.test(path))
+    throw new Error(`${JSON.stringify(path)} is not a page of Flow. flow_projects lists the ids of the projects`);
+  return path;
+}
+
+/** The page of a project. Tools check it before they wait for the tab, so a wrong id is an error at once. */
+export const projectPage = (project: string): string => requirePage(`/project/${project}`);
+
+const SIGNED_OUT = 'signed out, run setup (npm run setup). It opens a window for the login, and the browser runs without one again after it';
+
+export async function requireAccount(page: Page): Promise<string> {
   // Google's sign-in link, which Flow's landing page has for someone who is signed out
   const signIn = page.locator('a[href^="https://accounts.google.com/ServiceLogin"]');
   for (const deadline = Date.now() + ACCOUNT_SECONDS * 1000; Date.now() < deadline; await sleep(250)) {
     if (page.isClosed()) break;
+    // Flow can also send the tab to Google's sign-in page instead of its own
+    if (URL.parse(page.url())?.hostname === 'accounts.google.com') throw new Error(SIGNED_OUT);
     requireProject(page);
     const account = await readAccount(page).catch(() => null); // the page can still be loading
     if (account) return account;
-    if (await signIn.count().catch(() => 0)) throw new Error('signed out, run setup (npm run setup). It opens a window for the login, and the browser runs without one again after it');
+    if (await signIn.count().catch(() => 0)) throw new Error(SIGNED_OUT);
   }
   // A project page has no header until Flow has loaded what is in the project
   const isLoading = page.url().includes('/project/') && !(await page.locator('flow-header-user-icon').count().catch(() => 1));
@@ -136,8 +154,27 @@ async function saveScreenshot(cfg: FlowConfig, page: Page): Promise<string> {
   try {
     mkdirSync(cfg.screenshotsDir, { recursive: true, mode: 0o700 }); // they show the Google account
     await page.screenshot({ path, timeout: 10_000 });
+    pruneScreenshots(cfg.screenshotsDir);
     return `Screenshot: ${path}`;
   } catch (err) {
     return `No screenshot was saved: ${(err as Error).message.split('\n')[0]}`;
+  }
+}
+
+/** The name that saveScreenshot gives, such as 2026-12-12T12-00-00-000Z.png. Its order is that of the time. */
+const SCREENSHOT = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.png$/;
+
+/** Deletes all but the newest `keep` screenshots in `folder`, and nothing else. A file it can't delete stays: it never fails. */
+export function pruneScreenshots(folder: string, keep = MAX_SCREENSHOTS): void {
+  let names: string[];
+  try {
+    names = readdirSync(folder).filter((name) => SCREENSHOT.test(name)).sort();
+  } catch {
+    return;
+  }
+  for (const name of names.slice(0, Math.max(0, names.length - keep))) {
+    try {
+      unlinkSync(join(folder, name));
+    } catch {} // another process deleted it first, or it can't be deleted: the error that has a screenshot matters more
   }
 }

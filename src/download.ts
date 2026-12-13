@@ -5,7 +5,7 @@
 // other entries of that menu can make a new, larger version, which can cost credits.
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createWriteStream, linkSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import type { IncomingMessage } from 'node:http';
 import { get } from 'node:https';
 import { join } from 'node:path';
@@ -13,11 +13,11 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
-import { ask, itemsOf, jobOf, keepAnswers, readProject } from './assets.ts';
+import { ask, itemsOf, jobOf, keepAnswers, outputsOf, readProject } from './assets.ts';
 import { fullPath, type FlowConfig } from './config.ts';
 import { creditsForOne } from './generations.ts';
 import type { Call } from './tab-lock.ts';
-import { inFlowTab } from './tab.ts';
+import { inFlowTab, projectPage } from './tab.ts';
 
 const THIS_FILE = 'src/download.ts';
 const SILENT_SECONDS = 30; // how long Flow's file server can send nothing
@@ -46,18 +46,19 @@ export async function flowDownload(
   { project, media_id: id, folder, ...rest }: { project: string; media_id: string } & Place,
   { turn, signal }: Call,
 ) {
+  const path = projectPage(project);
   const place = { ...rest, folder: fullPath(folder)! };
   if (place.name) requireFree(join(place.folder, place.name), place.overwrite);
-  const { account, prompt, model, job, ...original } = await turn(() =>
+  const { account, prompt, model, job, content, ...original } = await turn(() =>
     inFlowTab(
       cfg,
-      `/project/${project}`,
+      path,
       async ({ account, page }) => ({ account, ...(await findOriginal(page, project, id)) }),
       (page) => keepAnswers(page, project),
     ),
   );
   // From here on the call doesn't need the tab: the link works without Flow's cookies, for about 6 hours
-  return { account, ...(await saveOriginal(original, place, signal)), media_id: id, prompt, model, credits_spent: creditsForOne(cfg, job), project };
+  return { account, ...(await saveOriginal(original, place, signal)), media_id: id, prompt, model, credits_spent: creditsForOne(cfg, job, (generation) => outputsOf(content, generation)), project };
 }
 
 /** Flow's requests for one medium and for the list of its models, by the names of the procedures that they call. */
@@ -73,7 +74,7 @@ async function findOriginal(page: Page, project: string, id: string) {
   if (state !== 'success') throw new Error(`Flow has no finished file of this ${type}. Its state is ${state}`);
   const [medium, models] = await Promise.all([ask(page, MEDIUM, [id]), ask(page, MODELS, []).catch(() => null)]);
   const { model, ...facts } = factsOf(medium, type, id);
-  return { ...facts, type, title, id, job: jobOf(content, id), model: model && modelName(models, model) };
+  return { ...facts, type, title, id, job: jobOf(content, id), content, model: model && modelName(models, model) };
 }
 
 /** Flow's keys for its image models, all that the code of its page has. A video names its key itself. */
@@ -195,7 +196,10 @@ export async function saveOriginal({ link, bytes, type, title, id }: Original, {
       giveName(part, path, overwrite);
       return { path, ...measured };
     } catch (err) {
-      if (existsSync(part)) rmSync(part);
+      // Windows can still hold the file a moment after a failed write: a part file left behind must not hide the error, nor a cancel
+      try {
+        rmSync(part, { force: true });
+      } catch {}
       signal.throwIfAborted();
       const { code, message } = err as NodeJS.ErrnoException;
       throw new Error(`The ${type} was not saved: ${code === 'ECONNRESET' ? 'the connection broke off halfway' : message}`);

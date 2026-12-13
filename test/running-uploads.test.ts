@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
 import { abortUploads, follow } from '../src/running-uploads.ts';
+import type { ProgressReport } from '../src/tab-lock.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
 after(() => rmSync(home, { recursive: true }));
@@ -19,9 +20,9 @@ function setUp(size = 200 * MB, ending = 'mp4') {
   writeFileSync(file, 'x');
   truncateSync(file, size);
   const begun: { progress: (bytes: number | null | 'looking') => void; signal: AbortSignal; done: (result: object) => void; fail: (err: Error) => void }[] = [];
-  const call = (decision?: 'continue' | 'abort', client = new AbortController().signal) => {
+  const call = (decision?: 'continue' | 'abort', client = new AbortController().signal, report?: ProgressReport) => {
     const state: { answer?: any; error?: Error } = {};
-    follow('p', file, decision, (progress, signal) => new Promise((done, fail) => begun.push({ progress, signal, done, fail })), () => 'setup, process 1', client).then(
+    follow('p', file, decision, (progress, signal) => new Promise((done, fail) => begun.push({ progress, signal, done, fail })), () => 'setup, process 1', client, report).then(
       (answer) => (state.answer = answer),
       (error) => (state.error = error),
     );
@@ -168,6 +169,35 @@ test('an upload can be followed when its file has changed or is gone', async () 
   await pass(1);
   assert.deepEqual(gone.answer, { media_id: 'm' });
   assert.equal(begun.length, 1);
+});
+
+test('a client that asks for progress hears when the upload moves, and every 5 s, with a higher number each time', async () => {
+  const { begun, call, pass } = setUp();
+  const updates: Parameters<ProgressReport>[0][] = [];
+  call(undefined, undefined, (update) => updates.push(update));
+  await pass(6);
+  begun[0].progress('looking');
+  await pass(2);
+  let sent = 0;
+  await pass(10, () => begun[0].progress((sent += 10 * MB)));
+  assert.deepEqual(updates.slice(0, 3), [
+    { progress: 0, message: 'waiting for the Flow tab: setup, process 1 (200.0 MB)' },
+    { progress: 5, message: 'waiting for the Flow tab: setup, process 1 (200.0 MB)' },
+    { progress: 6, message: 'looking in the project for an earlier upload of this file (200.0 MB)' },
+  ]);
+  // At most once a second, although the page tells of each step
+  const uploading = updates.slice(3);
+  assert.deepEqual(uploading.map(({ progress }) => progress), [8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+  assert.deepEqual(uploading.map(({ message }) => Number(/^uploading 200\.0 MB: (\d+)% sent, about \d+ s left$/.exec(message!)?.[1])), [5, 10, 15, 20, 25, 30, 35, 40, 45, 50]);
+});
+
+test('of a picture, progress says how long the upload has taken', async () => {
+  const { begun, call, pass } = setUp(17 * MB, 'png');
+  const updates: Parameters<ProgressReport>[0][] = [];
+  call(undefined, undefined, (update) => updates.push(update));
+  await pass(6, () => begun[0].progress(null));
+  const picture = (seconds: number) => `uploading 17.0 MB for ${seconds} s, Flow doesn't say how much of a picture has arrived`;
+  assert.deepEqual(updates.slice(1), [{ progress: 1, message: picture(1) }, { progress: 6, message: picture(6) }]);
 });
 
 test('the end of the session aborts every upload', async () => {

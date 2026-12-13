@@ -1,5 +1,5 @@
 // Lists Flow's projects and makes new ones. Flow can't undo a new project here: the server deletes none.
-import type { Page } from 'playwright-core';
+import type { Page, Route } from 'playwright-core';
 import { z } from 'zod';
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
@@ -76,16 +76,17 @@ async function readProjects(page: Page): Promise<Project[]> {
       }
       return {
         cards: [...(grid?.children ?? [])].map((card) => ({
-          id: card.querySelector('a[href*="/project/"]')?.getAttribute('href')?.split('/project/')[1],
+          href: card.querySelector('a[href*="/project/"]')?.getAttribute('href'),
           name: card.querySelector('.project-title-text')?.textContent?.trim(),
         })),
         isComplete: grid && !more && !document.querySelector('flow-loading-page:not(.loading-page-fade-out)'),
       };
     });
     if (isComplete) {
-      if (cards.some(({ id, name }) => !id || name === undefined))
+      const projects = cards.map(({ href, name }) => ({ id: projectIdOf(href), name }));
+      if (projects.some(({ id, name }) => !id || name === undefined))
         throw new Error(`Flow shows its projects in a new way. Correct readProjects in ${THIS_FILE}`);
-      return cards as Project[];
+      return projects as Project[];
     }
     if (cards.length > count) [count, deadline] = [cards.length, Date.now() + 10_000];
     if (Date.now() > deadline)
@@ -96,6 +97,9 @@ async function readProjects(page: Page): Promise<Project[]> {
   }
 }
 
+/** The id of a project from a link to its page, without what can follow it, such as /, ?hl=en or #. */
+export const projectIdOf = (href: string | null | undefined): string | undefined => href?.split('/project/')[1]?.split(/[/?#]/)[0];
+
 /** Flow's requests that make a project and list them, by the names of the procedures that they call. */
 const CREATE = 'jHPbke';
 const LIST = 'UpteDb';
@@ -105,8 +109,8 @@ const LIST = 'UpteDb';
  * name. Here the request gets the real name instead, because a rename after it could fail and leave that project
  * behind. Notes in `asked` how far it got, also when it fails halfway.
  */
-async function askForProject(page: Page, labels: Labels, load: FlowTab['load'], name: string, asked: Asked): Promise<void> {
-  await page.route(/\/batchexecute\?/, async (route) => {
+export async function askForProject(page: Page, labels: Labels, load: FlowTab['load'], name: string, asked: Asked): Promise<void> {
+  const handler = async (route: Route) => {
     const url = route.request().url();
     const body = route.request().postData();
     // Only these two requests are about "projects/*". After the click, one with another procedure is most likely a new
@@ -122,22 +126,28 @@ async function askForProject(page: Page, labels: Labels, load: FlowTab['load'], 
     if (isCreate && isWanted) asked.isSent = true;
     // An error thrown in here would end the server, such as when the browser closes at this moment
     await (isWanted ? route.continue(postData ? { postData } : {}) : route.abort()).catch(() => {});
-  });
-  const button = page.getByRole('button', { name: labels.newProject, exact: true });
-  await (await shown(button, `the button "${labels.newProject}"`)).click({ timeout: 10_000 }).catch(async (err) => {
-    // On a busy page the click can still arrive. Another page ends that, while the request is still watched
-    await load('/').catch(() => {});
-    if (!asked.isSent) throw err;
-  });
-  const error = page.locator('flow-snackbar.error .label').first();
-  await Promise.race([
-    page.waitForURL(/\/project\//, { timeout: 15_000, waitUntil: 'commit' }),
-    error.waitFor({ timeout: 15_000 }).then(async () => {
-      const said = (await error.innerText({ timeout: 2_000 })).split('\n').at(-1);
-      if (asked.isSent) asked.problem = `it says "${said}"`;
-    }),
-  ]).catch(() => {});
-  asked.openedId = page.url().split('/project/')[1]?.split(/[/?#]/)[0];
+  };
+  await page.route(/\/batchexecute\?/, handler);
+  try {
+    const button = page.getByRole('button', { name: labels.newProject, exact: true });
+    await (await shown(button, `the button "${labels.newProject}"`)).click({ timeout: 10_000 }).catch(async (err) => {
+      // On a busy page the click can still arrive. Another page ends that, while the request is still watched
+      await load('/').catch(() => {});
+      if (!asked.isSent) throw err;
+    });
+    const error = page.locator('flow-snackbar.error .label').first();
+    await Promise.race([
+      page.waitForURL(/\/project\//, { timeout: 15_000, waitUntil: 'commit' }),
+      error.waitFor({ timeout: 15_000 }).then(async () => {
+        const said = (await error.innerText({ timeout: 2_000 })).split('\n').at(-1);
+        if (asked.isSent) asked.problem = `it says "${said}"`;
+      }),
+    ]).catch(() => {});
+    asked.openedId = projectIdOf(page.url());
+  } finally {
+    // Once this ends, isRenamed must not catch other requests about "projects/*", such as those of the page that loads next
+    await page.unroute(/\/batchexecute\?/, handler).catch(() => {});
+  }
 }
 
 /** Puts the name where Flow has put the date. Null when Flow's request doesn't look as expected. */

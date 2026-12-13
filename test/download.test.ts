@@ -156,6 +156,25 @@ test('a call that the client cancels stops, and leaves nothing', async () => {
   assert.deepEqual(readdirSync(folder), []);
 });
 
+test('a part file that cannot be removed never hides the error, nor that the client cancelled', async () => {
+  const remove = fs.rmSync;
+  fs.rmSync = (path, options) => {
+    if (String(path).endsWith('.part')) throw Object.assign(new Error(`EBUSY: resource busy or locked, unlink '${path}'`), { code: 'EBUSY' });
+    remove(path, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    const halfway: RequestListener = (_, res) => res.writeHead(200, { 'content-type': 'image/jpeg' }).end(BODY.subarray(0, 1000));
+    assert.match(await failure(halfway, { folder: newFolder(), name: 'x.jpg' }), /1000 bytes came.*300000/);
+    const client = new AbortController();
+    const stuck: RequestListener = (_, res) => void res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': BODY.length }).write('x', () => setTimeout(() => client.abort(), 50));
+    assert.match(await failure(stuck, { folder: newFolder(), name: 'x.jpg' }, { signal: client.signal }), /aborted/);
+  } finally {
+    fs.rmSync = remove;
+    syncBuiltinESMExports();
+  }
+});
+
 test('a folder that cannot be written to', async () => {
   const folder = newFolder();
   // Windows keeps who may write in a list of the folder's own, not in its mode

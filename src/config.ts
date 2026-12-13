@@ -54,6 +54,15 @@ const definitions = {
   },
 };
 
+/**
+ * A time limit, which a test can shorten with the variable `name` so that it doesn't wait for the real one. Not a setting:
+ * setup doesn't show it, and nothing else should set it.
+ */
+export function limitSeconds(name: string, seconds: number): number {
+  const raw = process.env[name];
+  return raw !== undefined && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : seconds;
+}
+
 export type Setting = { name: string; value: string; source: 'default' | 'environment'; meaning: string };
 
 export type FlowConfig = {

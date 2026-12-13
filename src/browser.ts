@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import { Browser as BrowserKind, computeExecutablePath, install } from '@puppeteer/browsers';
 import { chromium, type Browser, type Locator, type Page } from 'playwright-core';
-import type { FlowConfig } from './config.ts';
+import { limitSeconds, type FlowConfig } from './config.ts';
 
 const FLOW_HOME = 'https://flow.google.com/';
-const PORT_SECONDS = 15; // how long a browser that just started can take to open its debugging port
+/** How long a browser that just started can take to open its debugging port. */
+export const PORT_SECONDS = limitSeconds('FLOW_MCP_TEST_PORT_SECONDS', 15);
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const endpoint = (cfg: FlowConfig) => `http://127.0.0.1:${cfg.browser.debugPort}`;
@@ -230,25 +231,36 @@ export async function stopBrowser(cfg: FlowConfig): Promise<'stopped' | 'not-run
   for (const way of ['port', 'SIGTERM', 'SIGKILL'] as const) {
     const ours = profileBrowser(cfg);
     if (!ours) return 'stopped';
-    if (way !== 'port') process.kill(Number(ours.pid), way);
-    else if (!(await closeThroughPort(cfg))) continue;
+    if (way !== 'port') {
+      try {
+        process.kill(Number(ours.pid), way);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') return 'stopped'; // it ended since profileBrowser saw it
+        throw err;
+      }
+    } else if (!(await closeThroughPort(cfg))) continue;
     for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(250))
       if (!profileBrowser(cfg)) return 'stopped';
   }
   throw new Error('The browser still runs after it was killed');
 }
 
-/** False when the browser doesn't take the request. */
+/** False when the browser doesn't take the request, also when its WebSocket doesn't open within 3 s: it hangs, so it gets a signal. */
 async function closeThroughPort(cfg: FlowConfig): Promise<boolean> {
   const url = (await whatAnswers(cfg))?.webSocketDebuggerUrl;
   if (!url) return false;
   const socket = new WebSocket(url);
   return new Promise((resolve) => {
+    const settle = (sent: boolean) => {
+      clearTimeout(limit);
+      resolve(sent); // the first call counts
+    };
+    const limit = setTimeout(() => (settle(false), socket.close()), 3_000);
     socket.onopen = () => {
       socket.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
-      resolve(true);
+      settle(true);
     };
-    socket.onerror = () => resolve(false); // such as a port that WebSocket refuses, like 6666
+    socket.onerror = () => settle(false); // such as a port that WebSocket refuses, like 6666
   });
 }
 

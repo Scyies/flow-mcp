@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -253,6 +253,10 @@ test("takes as many references as Flow's list says for the model", () => {
   assert.throws(() => requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 11), /at most 10 references/);
   const unknown = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: [[[[1, 3]]]] })]]]]];
   assert.throws(() => requireRoom({ models: unknown, plan: 2 }, settings, 1), /price list in a new way.*src\/quote\.ts/);
+  // A model whose uses in the list all lack references: the error comes before any picture is attached
+  const textOnly = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: onlyText })]]]]];
+  assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1), /Flow does not take references for 🍌 Nano Banana 3/);
+  assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1), /price list has no price for Imagen 9.*src\/quote\.ts/);
 });
 
 // A project as Flow sends it, with outputs of one click: the same title, and the same moment
@@ -292,4 +296,35 @@ test('a picture without a thumbnail that the server can read is an error', () =>
   const broken = structuredClone(content) as any;
   broken[2][0][5][5] = 'https://flow.google.com/elsewhere/x';
   assert.throws(() => pictureFor(broken, 'a', { type: 'video' }), /new way.*src\/assets\.ts/);
+});
+
+test('a quote that asks for nothing other than what the composer has leaves it untouched', () => {
+  assert.ok(hasAll(omniSettings, {}));
+  assert.ok(hasAll(omniSettings, { type: 'video', model: 'omni 1.2 flash', ratio: '9:16', resolution: '720P', length: 8, count: 2 }));
+  for (const wanted of [{ type: 'image' as const }, { model: 'Veo 3.1 - Lite' }, { ratio: '16:9' }, { resolution: '360p' }, { length: 4 }, { count: 1 }])
+    assert.equal(hasAll(omniSettings, { type: 'video', ...wanted }), false, JSON.stringify(wanted));
+  // An image has no length: asking for one is a change, never a match with nothing
+  assert.equal(hasAll({ ...omniSettings, type: 'image', length: null }, { length: 8 }), false);
+});
+
+test('arguments that are wrong whatever Flow shows are refused before Flow is needed', () => {
+  const project = '123e4567-e89b-12d3-a456-426614174000';
+  for (const fine of [
+    { project, type: 'video' as const, start_frame: 'a', length: 8 },
+    { project, type: 'image' as const, references: ['a', 'b'] },
+    { project },
+  ])
+    requireComposable(fine);
+  for (const [wrong, problem] of [
+    [{ project: 'x' }, /"\/project\/x" is not a page of Flow\. flow_projects lists the ids of the projects$/],
+    [{ project: `${project}/../..` }, /is not a page of Flow/],
+    [{ project, type: 'image', start_frame: 'a' }, /Only a video can begin with a picture\. Leave start_frame out$/],
+    [{ project, start_frame: 'a' }, /Only a video can begin with a picture/],
+    [{ project, type: 'video', references: ['a'] }, /Only an image can be made after references/],
+    [{ project, type: 'video', start_frame: 'a', references: ['b'] }, /Only an image can be made after references/],
+    [{ project, type: 'image', start_frame: 'a', references: ['b'] }, /Only a video can begin with a picture/],
+    [{ project, type: 'image', references: ['a', 'b', 'a'] }, /references has the media id "a" twice$/],
+    [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],
+  ] as [Parameters<typeof requireComposable>[0], RegExp][])
+    assert.throws(() => requireComposable(wrong), problem, JSON.stringify(wrong));
 });

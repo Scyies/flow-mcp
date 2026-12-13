@@ -24,6 +24,10 @@ const client = new Client({ name: 'test', version: '0' });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: [server], env }));
 after(() => client.close());
 
+/** A tool's parameters as JSON Schema, without the descriptions, which a test of a schema's limits doesn't care about. */
+const limits = (properties: Record<string, object> = {}) =>
+  Object.fromEntries(Object.entries(properties).map(([name, { description, ...rest }]: [string, any]) => [name, rest]));
+
 async function failure(name: string, args: Record<string, unknown> = {}): Promise<string> {
   const { isError, content } = await client.callTool({ name, arguments: args });
   assert.equal(isError, true);
@@ -47,6 +51,51 @@ test('flow_stop says so when the browser does not run, and starts nothing', asyn
   assert.deepEqual(JSON.parse((content as { text: string }[])[0].text), { browser: 'not-running' });
 });
 
+test('every parameter of every tool says what it is', async () => {
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 10);
+  for (const { name, inputSchema } of tools)
+    for (const [parameter, schema] of Object.entries(inputSchema.properties ?? {}))
+      assert.match((schema as { description?: string }).description ?? '', /\S/, `${name}: ${parameter}`);
+});
+
+test('every tool gives all four hints, and only the ones that change nothing are read-only', async () => {
+  const { tools } = await client.listTools();
+  const hints = Object.fromEntries(
+    tools.map(({ name, annotations }) => [
+      name,
+      [annotations?.readOnlyHint, annotations?.destructiveHint, annotations?.idempotentHint, annotations?.openWorldHint],
+    ]),
+  );
+  for (const name of ['flow_status', 'flow_projects', 'flow_assets', 'flow_quote', 'flow_wait'])
+    assert.deepEqual(hints[name], [true, false, true, true], name);
+  assert.deepEqual(hints.flow_project_create, [false, false, false, true]);
+  assert.deepEqual(hints.flow_upload, [false, false, true, true]);
+  assert.deepEqual(hints.flow_download, [false, true, true, true]); // overwrite replaces a file
+  assert.deepEqual(hints.flow_generate, [false, true, true, true]); // spends credits, and a used key starts nothing
+  assert.deepEqual(hints.flow_stop, [false, false, true, false]);
+});
+
+test('flow_upload tells only a client that asks for it how far it is', async () => {
+  const errors: Error[] = [];
+  client.onerror = (err) => errors.push(err); // the SDK's client reports progress that it didn't ask for here
+  try {
+    const file = join(home, 'frame.png');
+    writeFileSync(file, 'x');
+    const call = { name: 'flow_upload', arguments: { project: '123e4567-e89b-12d3-a456-426614174000', file } };
+    const updates: { progress: number; total?: number; message?: string }[] = [];
+    const told = await client.callTool(call, undefined, { onprogress: (update) => updates.push(update) });
+    assert.match((told.content as { text: string }[])[0].text, /not installed/);
+    assert.deepEqual(updates.map(({ progress }) => progress), [0]);
+    assert.match(updates[0].message!, /^waiting for the Flow tab: .*\(0\.0 MB\)$/);
+    const silent = await client.callTool(call);
+    assert.match((silent.content as { text: string }[])[0].text, /not installed/);
+    assert.deepEqual(errors, []);
+  } finally {
+    client.onerror = undefined;
+  }
+});
+
 test('an unknown tool is refused, with the names of the real ones', async () => {
   const text = await failure('flow_statu');
   assert.match(text, /flow_statu\b/);
@@ -62,14 +111,14 @@ test('lists the project tools, with the limits of a name', async () => {
   const [list, create] = ['flow_projects', 'flow_project_create'].map((name) => tools.find((tool) => tool.name === name));
   assert.deepEqual(list?.inputSchema.properties, {});
   assert.deepEqual(create?.inputSchema.required, ['name']);
-  assert.deepEqual(create?.inputSchema.properties, { name: { type: 'string', maxLength: 400 } });
+  assert.deepEqual(limits(create?.inputSchema.properties), { name: { type: 'string', maxLength: 400 } });
 });
 
 test('flow_assets takes the id of a project, and nothing else', async () => {
   const { tools } = await client.listTools();
   const { inputSchema } = tools.find((tool) => tool.name === 'flow_assets')!;
   assert.deepEqual(inputSchema.required, ['project']);
-  assert.deepEqual(inputSchema.properties, { project: { type: 'string' } });
+  assert.deepEqual(limits(inputSchema.properties), { project: { type: 'string' } });
   const project = '123e4567-e89b-12d3-a456-426614174000';
   assert.match(await failure('flow_assets'), /^Wrong arguments for flow_assets: .*\n.*at project/);
   assert.match(await failure('flow_assets', { project: 5 }), /^Wrong arguments for flow_assets/);

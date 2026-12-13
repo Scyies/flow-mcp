@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
-import { copyOf, filePath, guardUpload, pictureIn, typeOf, videoIn } from '../src/upload.ts';
+import { copyOf, filePath, guardUpload, lookAgain, pictureIn, typeOf, videoIn } from '../src/upload.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
 after(() => rmSync(home, { recursive: true }));
@@ -86,10 +86,11 @@ function fakePage(t: TestContext) {
   }
   let pictures = 0;
   const window: any = {
-    fetch: async (_: string, init?: RequestInit) => {
+    fetch: async (input: string | Request, init?: RequestInit) => {
       pictures++;
       if (!window.hangs) return new Response('an answer');
-      return new Promise((_, fail) => init!.signal!.addEventListener('abort', () => fail(new Error('aborted'))));
+      const signal = init?.signal ?? (input as Request).signal; // as fetch takes it
+      return new Promise((_, fail) => signal!.addEventListener('abort', () => fail(new Error('aborted'))));
     },
   };
   Object.assign(globalThis, { window, XMLHttpRequest: FakeRequest });
@@ -169,6 +170,29 @@ test('after the stop nothing leaves the page, and what runs is ended', async (t)
   assert.deepEqual([picture.isSent, picture.answer], [true, '']);
 });
 
+/** The promise, or a result when it has not ended after a second. */
+const soon = (promise: Promise<unknown>) => Promise.race([promise, new Promise((done) => setTimeout(done, 1000, 'still running'))]);
+
+test("a picture's request ends with its own signal and with the stop, also when it is a Request", async (t) => {
+  const { window, begin } = fakePage(t);
+  window.hangs = true;
+  const address = 'https://flow.google.com/x?rpcids=maseQ';
+  for (const send of [
+    (signal: AbortSignal) => window.fetch(address, { method: 'POST', signal }),
+    (signal: AbortSignal) => window.fetch(new Request(address, { signal })),
+  ]) {
+    begin(null);
+    const own = new AbortController();
+    const byFlow = send(own.signal);
+    own.abort();
+    await assert.rejects(soon(byFlow), /aborted/);
+    begin(null);
+    const stopped = send(new AbortController().signal);
+    window.stopUpload(false);
+    await assert.rejects(soon(stopped), /aborted/);
+  }
+});
+
 test('the page is stopped for what has not begun only when that is so', (t) => {
   const { window, begin, request } = fakePage(t);
   assert.equal(window.stopUpload(true), undefined);
@@ -179,4 +203,52 @@ test('the page is stopped for what has not begun only when that is so', (t) => {
   begin(0);
   assert.equal(window.stopUpload(true).isOver, true);
   assert.throws(() => request('start'), /is over/);
+});
+
+/** A tab whose page answers each request for the project with the next of these, and that can't load a page. */
+function tabWith(...contents: unknown[]) {
+  const seen = { looks: 0, extends: 0 };
+  const page = {
+    evaluate: async () => {
+      const content = contents[Math.min(seen.looks++, contents.length - 1)];
+      return { status: 200, text: `)]}'\n\n9\n${JSON.stringify([['wrb.fr', 'Zzl0ze', JSON.stringify(content)]])}\n` };
+    },
+  };
+  return { tab: { page: page as never, extend: () => void seen.extends++ }, seen };
+}
+const findIt = (content: unknown) => ((content as string[])[0] === 'it' ? 'found' : undefined);
+const never = new AbortController().signal;
+
+test('looks for an upload by asking Flow again, without loading the page, and each answer extends the turn', async () => {
+  const { tab, seen } = tabWith(['nothing'], ['nothing'], ['it']);
+  let pauses = 0;
+  const found = await lookAgain(tab, id, findIt, { until: Date.now() + 10_000, pause: 1, signal: never, each: () => void pauses++ });
+  assert.equal(found, 'found');
+  assert.deepEqual([seen.looks, seen.extends, pauses], [3, 3, 3]);
+});
+
+test('stops looking at its time, and then has found nothing', async () => {
+  const { tab, seen } = tabWith(['nothing']);
+  const start = Date.now();
+  assert.equal(await lookAgain(tab, id, findIt, { until: start + 50, pause: 10, signal: never }), undefined);
+  assert.ok(seen.looks >= 2 && Date.now() - start < 1_000, `${seen.looks} looks in ${Date.now() - start} ms`);
+  assert.equal(await lookAgain(tab, id, findIt, { until: Date.now() - 1, pause: 10, signal: never }), undefined);
+});
+
+test('an abort ends the look at once, also in the middle of a pause, and asks Flow nothing more', async () => {
+  const { tab, seen } = tabWith(['it']);
+  const stop = new AbortController();
+  const start = Date.now();
+  setTimeout(() => stop.abort(), 20);
+  assert.equal(await lookAgain(tab, id, findIt, { until: start + 60_000, pause: 30_000, signal: stop.signal }), undefined);
+  assert.ok(Date.now() - start < 1_000, `took ${Date.now() - start} ms`);
+  assert.equal(await lookAgain(tab, id, findIt, { until: Date.now() + 60_000, pause: 1, signal: stop.signal }), undefined);
+  assert.equal(seen.looks, 0);
+});
+
+test('a look that Flow does not answer is an error, and extends nothing', async () => {
+  const { tab, seen } = tabWith('not a project');
+  tab.page = { evaluate: async () => ({ status: 500, text: '<html>' }) } as never;
+  await assert.rejects(lookAgain(tab, id, findIt, { until: Date.now() + 10_000, pause: 1, signal: never }), /Zzl0ze with HTTP 500/);
+  assert.equal(seen.extends, 0);
 });

@@ -2,7 +2,14 @@
 // nothing else may write to stdout.
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+  type ProgressToken,
+  type ServerNotification,
+  type Tool,
+  type ToolAnnotations,
+} from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { flowAssets } from './assets.ts';
 import { stopBrowser } from './browser.ts';
@@ -10,15 +17,18 @@ import { loadConfig, type FlowConfig } from './config.ts';
 import { fileName, flowDownload, folderPath } from './download.ts';
 import { flowProjectCreate, flowProjects, projectName } from './projects.ts';
 import { flowGenerate } from './generate.ts';
-import { flowQuote } from './quote.ts';
+import { flowQuote, requireComposable } from './quote.ts';
 import { flowStatus } from './status.ts';
-import { withTab, type Call } from './tab-lock.ts';
+import { projectPage } from './tab.ts';
+import { withTab, type Call, type ProgressReport } from './tab-lock.ts';
 import { abortUploads, flowUpload } from './running-uploads.ts';
 import { filePath } from './upload.ts';
 import { flowWait } from './wait.ts';
 
 type FlowTool<Input extends z.ZodObject = z.ZodObject> = {
   description: string;
+  /** Hints for the client, such as whether it asks the user first. Every tool states all four. */
+  annotations: ToolAnnotations;
   input: Input;
   run: (cfg: FlowConfig, args: z.output<Input>, call: Call) => Promise<object>;
 };
@@ -26,14 +36,36 @@ type FlowTool<Input extends z.ZodObject = z.ZodObject> = {
 /** Changes nothing. Every tool goes through it, so the typecheck compares its `run` with its `input`. */
 const tool = <Input extends z.ZodObject>(definition: FlowTool<Input>) => definition as FlowTool;
 
-/** For a tool that has the tab to itself from its start to its end. */
+/**
+ * For a tool that has the tab to itself from its start to its end. `check` finds what is wrong in the arguments whatever
+ * Flow shows, so such a call fails at once, and doesn't wait for the tab or start the browser.
+ */
 const inTurn =
-  <Args>(run: (cfg: FlowConfig, args: Args) => Promise<object>) =>
-  (cfg: FlowConfig, args: Args, { turn }: Call) =>
-    turn(() => run(cfg, args));
+  <Args>(run: (cfg: FlowConfig, args: Args) => Promise<object>, check?: (args: Args) => void) =>
+  async (cfg: FlowConfig, args: Args, { turn }: Call) => {
+    check?.(args);
+    return turn(() => run(cfg, args));
+  };
 
 /** What Flow can be set to changes, so the page decides whether it has this one. */
 const setting = z.string().trim().min(1);
+
+// Arguments that several tools take
+const project = z.string().describe('The id of the project, from flow_projects');
+const type = z.enum(['image', 'video']).describe('What to make: image or video');
+const length = z.int().positive().describe('The length of a video in seconds. Only for a video');
+const start_frame = z.string().describe('Only for a video: the media_id of a picture in the project that the video begins with');
+const references = z
+  .array(z.string())
+  .min(1)
+  .describe('Only for an image: the media_ids of pictures in the project that the image is made after, in the order in which the prompt names them');
+const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
+
+/**
+ * Only reads, from Flow or this computer. The other three hints matter only for a tool that changes something, and are
+ * given for clients that read them all the same: a repeat changes nothing, and Flow is outside this computer.
+ */
+const READS: ToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
 const tools: Record<string, FlowTool> = {
   flow_status: tool({
@@ -44,6 +76,7 @@ const tools: Record<string, FlowTool> = {
       'top_up_credits is there only when Flow shows bought credits, which it uses after the others. ' +
       "video_rights_accepted says whether Flow's form about the rights to uploaded videos was accepted for good in this browser. " +
       'Spends no credits.',
+    annotations: READS,
     input: z.strictObject({}),
     run: inTurn(flowStatus),
   }),
@@ -51,6 +84,7 @@ const tools: Record<string, FlowTool> = {
     description:
       'Lists the projects on the home page of the signed-in Google Flow account, all of them, with their ids and names. ' +
       'Spends no credits.',
+    annotations: READS,
     input: z.strictObject({}),
     run: inTurn(flowProjects),
   }),
@@ -60,7 +94,11 @@ const tools: Record<string, FlowTool> = {
       'only when it is needed. Refuses a name that a project already has, and gives the id of that project. After a ' +
       'timeout or an unclear error, wait a minute and look at flow_projects before you ask for the same name again: ' +
       'Flow may still finish the first request. Spends no credits.',
-    input: z.strictObject({ name: projectName }),
+    // Not idempotent: Flow can still finish a request after a timeout, and a repeat then makes a second project
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    input: z.strictObject({
+      name: projectName.describe('The name of the new project: one line of at most 400 characters, which no project of the account has yet'),
+    }),
     run: inTurn(flowProjectCreate),
   }),
   flow_assets: tool({
@@ -70,8 +108,9 @@ const tools: Record<string, FlowTool> = {
       'or unknown), a title and a state: success, pending or scheduled while Flow still works on it, failed or canceled. ' +
       'Only media have a media_id and a state. Items in a collection are listed. Not listed: the trash, media inside a ' +
       'scene or a character, and older or upscaled versions of an item. Spends no credits.',
-    input: z.strictObject({ project: z.string() }),
-    run: inTurn(flowAssets),
+    annotations: READS,
+    input: z.strictObject({ project }),
+    run: inTurn(flowAssets, ({ project }) => projectPage(project)),
   }),
   flow_download: tool({
     description:
@@ -83,12 +122,16 @@ const tools: Record<string, FlowTool> = {
       'made it, which are null for an upload. credits_spent is what this one output has cost, unknown when that is not settled, and ' +
       'null for what flow_generate did not make. Several downloads can run at the same time, but ' +
       'start at most 10 at once: each needs about 4 s of the one Flow tab. Spends no credits.',
+    // Destructive: with overwrite, it replaces a file on this computer
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     input: z.strictObject({
-      project: z.string(),
-      media_id: z.string(),
-      folder: folderPath,
-      name: fileName.optional(),
-      overwrite: z.boolean().optional(),
+      project,
+      media_id: z.string().describe('The id of the image or video, from flow_assets'),
+      folder: folderPath.describe('The folder for the file: a full path, or one that starts with ~/. It is made when it is missing'),
+      name: fileName
+        .optional()
+        .describe('The whole file name with its ending, such as shot-1.mp4. Without it, the name is made from the title and the media id'),
+      overwrite: z.boolean().optional().describe('true replaces a file of that name. Without it, such a file is an error'),
     }),
     run: flowDownload,
   }),
@@ -107,7 +150,18 @@ const tools: Record<string, FlowTool> = {
       'video Flow shows a form: the user must have the rights to what is uploaded, also for minors in it, and must not ' +
       'deceive, harass or harm with it. The tool accepts that form for good, so upload only what the user has the rights to. ' +
       'rights_form is accepted when the form came in this upload, or not shown; flow_status has video_rights_accepted. Spends no credits.',
-    input: z.strictObject({ project: z.string(), file: filePath, decision: z.enum(['continue', 'abort']).optional() }),
+    // Idempotent: a repeat finds the item by its content and uploads nothing
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    input: z.strictObject({
+      project,
+      file: filePath.describe(
+        'The picture or video on this computer: a full path, or one that starts with ~/ (png, jpg, webp, gif, heic, heif, mp4, m4v, mov, 3gp, avi)',
+      ),
+      decision: z
+        .enum(['continue', 'abort'])
+        .optional()
+        .describe('continue answers ask_user and lets the upload go on, and counts only after ask_user. abort stops the running upload'),
+    }),
     run: flowUpload,
   }),
   flow_quote: tool({
@@ -122,18 +176,21 @@ const tools: Record<string, FlowTool> = {
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
       'that Flow does not offer is an error that lists what it offers. The settings that Flow had before are put back: ' +
       'settings_restored says whether that worked. Spends no credits.',
+    annotations: READS,
     input: z.strictObject({
-      project: z.string(),
-      type: z.enum(['image', 'video']),
-      model: setting.optional(),
-      ratio: setting.optional(),
-      resolution: setting.optional(),
-      length: z.int().positive().optional(),
-      start_frame: z.string().optional(),
-      references: z.array(z.string()).min(1).optional(),
-      count: z.int().positive(),
+      project,
+      type,
+      model: setting
+        .optional()
+        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now'),
+      ratio: setting.optional().describe('The aspect ratio, such as 9:16. Left out: as Flow has it now'),
+      resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Left out: as Flow has it now'),
+      length: length.optional(),
+      start_frame: start_frame.optional(),
+      references: references.optional(),
+      count,
     }),
-    run: inTurn(flowQuote),
+    run: inTurn(flowQuote, requireComposable),
   }),
   flow_generate: tool({
     description:
@@ -146,19 +203,32 @@ const tools: Record<string, FlowTool> = {
       'The other arguments are those of flow_quote. resolution and length are needed ' +
       'whenever Flow has them for the model. prompt is sent as it is. Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
+    // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     input: z.strictObject({
-      project: z.string(),
-      prompt: z.string().refine((text) => text.trim() !== '', 'The prompt is empty'),
-      type: z.enum(['image', 'video']),
-      model: setting,
-      ratio: setting,
-      resolution: setting.optional(),
-      length: z.int().positive().optional(),
-      start_frame: z.string().optional(),
-      references: z.array(z.string()).min(1).optional(),
-      count: z.int().positive(),
-      max_credits: z.int().nonnegative(),
-      key: z.string().trim().min(1).max(200),
+      project,
+      prompt: z
+        .string()
+        .refine((text) => text.trim() !== '', 'The prompt is empty')
+        .describe('What to make. It is sent to Flow as it is'),
+      type,
+      model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),
+      ratio: setting.describe('The aspect ratio, such as 9:16'),
+      resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Needed whenever Flow has it for the model'),
+      length: length.optional().describe('The length of a video in seconds. Needed whenever Flow has it for the model'),
+      start_frame: start_frame.optional(),
+      references: references.optional(),
+      count,
+      max_credits: z
+        .int()
+        .nonnegative()
+        .describe('The most credits that the whole call may spend, for all outputs together. Above it, nothing is started. 0 allows only what is free'),
+      key: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .describe('A name that you choose for this one generation. A key that was used before starts nothing, and answers with what became of that call'),
     }),
     run: flowGenerate,
   }),
@@ -172,7 +242,14 @@ const tools: Record<string, FlowTool> = {
       'nothing after 15 minutes). problem says why the server could not look at a job in this call. Never starts anything. Other ' +
       'calls, also flow_generate, can run during the wait, but not flow_stop: the wait would start the browser again. Spends no ' +
       'credits. credits_spent of a job is what its click has spent, or unknown.',
-    input: z.strictObject({ jobs: z.array(z.string().trim().min(1)).min(1).max(50) }),
+    annotations: READS,
+    input: z.strictObject({
+      jobs: z
+        .array(z.string().trim().min(1))
+        .min(1)
+        .max(50)
+        .describe('The job ids that flow_generate gave, also in an earlier session: those that are still working or unknown'),
+    }),
     run: flowWait,
   }),
   flow_stop: tool({
@@ -180,18 +257,34 @@ const tools: Record<string, FlowTool> = {
       "Closes Google Flow's browser, after the calls that came before this one. Call it when the work with Flow is " +
       'done. Returns the browser state: stopped, or not-running when there was nothing to close. The Google account ' +
       'stays signed in, and the next call of another tool starts the browser again. Spends no credits.',
+    // Closes only a program on this computer, and the next call starts it again
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     input: z.strictObject({}),
     run: inTurn(async (cfg) => ({ browser: await stopBrowser(cfg) })),
   }),
 };
 
-async function call(cfg: FlowConfig, name: string, args: unknown, signal: AbortSignal): Promise<object> {
+async function call(cfg: FlowConfig, name: string, args: unknown, signal: AbortSignal, progress?: ProgressReport): Promise<object> {
   if (!Object.hasOwn(tools, name))
     throw new Error(`There is no tool ${name}. The tools are: ${Object.keys(tools).join(', ')}`);
   const { input, run } = tools[name];
   const parsed = input.safeParse(args);
   if (!parsed.success) throw new Error(`Wrong arguments for ${name}: ${z.prettifyError(parsed.error)}`);
-  return run(cfg, parsed.data, { turn: (work, options) => withTab(cfg, name, work, { signal, ...options }), signal });
+  return run(cfg, parsed.data, { turn: (work, options) => withTab(cfg, name, work, { signal, ...options }), signal, progress });
+}
+
+/** Progress notifications for one call, or nothing when the client sent no progress token. */
+function reporter(token: ProgressToken | undefined, notify: (notification: ServerNotification) => Promise<void>): ProgressReport | undefined {
+  if (token === undefined) return undefined;
+  let last = -Infinity;
+  return (update) => {
+    if (update.progress <= last) return; // MCP: the number grows with each notification
+    last = update.progress;
+    // Sent at once, so it comes before the answer. A client that is gone must not end the call
+    try {
+      notify({ method: 'notifications/progress', params: { progressToken: token, ...update } }).catch(() => {});
+    } catch {}
+  };
 }
 
 async function start(cfg: FlowConfig): Promise<void> {
@@ -199,15 +292,16 @@ async function start(cfg: FlowConfig): Promise<void> {
   // real tools and without the line about credits.
   const server = new Server({ name: 'flow-mcp', version: '0.1.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: Object.entries(tools).map(([name, { description, input }]) => ({
+    tools: Object.entries(tools).map(([name, { description, annotations, input }]) => ({
       name,
       description,
       inputSchema: z.toJSONSchema(input) as Tool['inputSchema'],
+      annotations,
     })),
   }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal, _meta, sendNotification }) => {
     try {
-      const result = await call(cfg, params.name, params.arguments ?? {}, signal);
+      const result = await call(cfg, params.name, params.arguments ?? {}, signal, reporter(_meta?.progressToken, sendNotification));
       return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
     } catch (err) {
       // True for each error: flow_generate gives one only when this call clicked nothing
