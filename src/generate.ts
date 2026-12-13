@@ -157,8 +157,13 @@ async function typePrompt(page: Page, prompt: string): Promise<void> {
   await page.keyboard.insertText(prompt); // in one piece: Enter would start the generation
 }
 
-/** Takes away the routes that let only a GET leave the page while the composer was set, and reads the balance. */
+/**
+ * Takes away the routes that let only a GET leave the page while the composer was set, and reads the balance. The page
+ * holds back every generation from before that, so nothing can start one until `arm` lets one out, or until the page
+ * loads again after an error.
+ */
 export async function release(page: Page): Promise<number> {
+  await page.evaluate(() => void ((window as any).flowGeneration = { state: 'stopped', reason: 'No generation is armed yet' }));
   await page.unroute('**/*', onlyGet);
   return readCredits(page);
 }

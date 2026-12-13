@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, flowGenerate, outcomeOf, watchGenerations, type GenerateArgs } from '../src/generate.ts';
+import { claim, click, flowGenerate, outcomeOf, release, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import type { Call } from '../src/tab-lock.ts';
 
@@ -298,4 +298,65 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
   addGeneration(cfg, generation);
   await assert.rejects(flowGenerate(cfg, { ...fresh, key: generation.key, count: 3 }, { turn, signal }), /another generation: count was 1\.[^]*can have spent its price/);
   dropGeneration(cfg, generation.key);
+});
+
+type Send = (body?: string) => Promise<Response>;
+type FlowTabOptions = {
+  left?: () => number;
+  unroute?: (send: Send) => unknown;
+  clicked?: (send: Send) => unknown;
+  evaluating?: (args: unknown, send: Send) => Promise<unknown>;
+};
+
+/**
+ * Flow's tab around the click. Its page runs the watcher and answers the balance and a generation as Flow did on
+ * 2026-12-12. `clicked` is what Flow's page does on a click of its button, and `left` how long the turn still has.
+ */
+function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, evaluating = async () => {} }: FlowTabOptions = {}) {
+  const sent: string[] = [];
+  const media = '123e4567-e89b-12d3-a456-426614174002';
+  const answers: Record<string, string> = {
+    nzlxg: answer(['wrb.fr', 'nzlxg', '[845]']),
+    Z9cAtf: answer(['wrb.fr', 'Z9cAtf', JSON.stringify([[[media, project]], []])]),
+  };
+  const window: any = {
+    projectRequest: { url: 'https://flow.google.com/_/data/batchexecute?rpcids=Zzl0ze', headers: [], body: 'f.req=x' },
+    fetch: async (...args: [Request]) => {
+      const procedure = new URL(new Request(...args).url).searchParams.get('rpcids')!;
+      sent.push(procedure);
+      return new Response(answers[procedure] ?? 'the answer');
+    },
+  };
+  // As the page runs them: from their text, with only what the page has
+  const scope = { window, location: { origin: 'https://flow.google.com' }, fetch: (...args: [Request]) => window.fetch(...args) };
+  const run = (work: Function, ...args: unknown[]) => new Function(...Object.keys(scope), `return ${work}`)(...Object.values(scope))(...args);
+  run(watchGenerations, ['nzlxg'], claim);
+  const send: Send = (body = images(image())) => window.fetch('https://flow.google.com/_/data/batchexecute?rpcids=Z9cAtf', { method: 'POST', body });
+  const locator: any = {
+    waitFor: async () => {},
+    click: async (options?: { trial?: boolean }) => void (options?.trial || clicked(send)),
+    getByRole: () => locator,
+    getByLabel: () => locator,
+    evaluateAll: async () => ['Google Account: One (one@example.com)'],
+  };
+  const page = {
+    evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, args)),
+    unroute: async () => void (await unroute(send)),
+    keyboard: { press: async () => {}, insertText: async () => {} },
+    locator: () => locator,
+  };
+  let extended = 0;
+  const tab = { page, labels: { composer: { generate: 'Gerar' } }, account: 'one@example.com', left, extend: () => void extended++ } as never;
+  const arm = () => void (window.flowGeneration = { ...anImage, procedure: 'Z9cAtf', state: 'ready' });
+  return { tab, page: page as never, window, sent, send, arm, extended: () => extended, media };
+}
+
+test('from the moment the routes go until a generation is armed, the page lets none out, and the balance leaves', async () => {
+  let person: Promise<unknown> | undefined;
+  const { page, sent, send } = flowTab({ unroute: (send) => void (person = send(images(image([[['mine']]])))) });
+  assert.equal(await release(page), 845);
+  await assert.rejects(person!);
+  // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
+  await assert.rejects(send());
+  assert.deepEqual(sent, ['nzlxg']);
 });
