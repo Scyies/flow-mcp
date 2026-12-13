@@ -1,9 +1,9 @@
 // The tool flow_upload. An upload can take longer than an MCP client waits for an answer, so it runs on between the
 // calls, and each call says how far it is. It has no time limit: after a while the user decides whether it goes on.
-import { existsSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import timers from 'node:timers/promises';
 import { fullPath, type FlowConfig } from './config.ts';
-import { holderFile, holderOf, type Call, type ProgressReport } from './tab-lock.ts';
+import { holderOf, type Call, type ProgressReport } from './tab-lock.ts';
 import { projectPage } from './tab.ts';
 import { percent, sizeOf, typeOf, upload, type Progress } from './upload.ts';
 
@@ -37,8 +37,7 @@ export function flowUpload(cfg: FlowConfig, { project, file, decision }: UploadA
   projectPage(project); // before an upload begins, which waits for the tab
   const path = fullPath(file)!;
   const work: Work = (progress, stop) => upload(cfg, project, path, turn, progress, stop);
-  const tabHolder = () => (existsSync(holderFile(cfg.lockFile)) ? holderOf(cfg.lockFile) : '');
-  return follow(project, path, decision, work, tabHolder, signal, progress);
+  return follow(project, path, decision, work, () => holderOf(cfg.lockFile), signal, progress);
 }
 
 /** Begins an upload, or goes on with the one that runs, and answers when it is over, when the user has to decide, or after 50 s. */

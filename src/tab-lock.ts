@@ -9,14 +9,22 @@ import { limitSeconds, type FlowConfig } from './config.ts';
 /** MCP clients give up after 60 s. This leaves half of that for the work itself. */
 export const WAIT_SECONDS = limitSeconds('FLOW_MCP_TEST_WAIT_SECONDS', 30);
 
-// Opening the file also locks it, or fails when it is locked. Node has no name for this flag. The system unlocks
-// the file when its process ends in any way, so a killed process blocks nobody.
-// macOS: a lock on the file, which others can still read. Windows: libuv's own value, which opens the file without
-// sharing, so others can't even read it. There the holder's text is in a second file. (0x20 is another flag there.)
 const WINDOWS = process.platform === 'win32';
-const O_EXLOCK = WINDOWS ? 0x10000000 : 0x20;
-const LOCKED = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | O_EXLOCK;
 const TAKEN = WINDOWS ? 'EBUSY' : 'EAGAIN';
+const HOLDER_BYTES = 200;
+
+/**
+ * The flag with which opening the file also locks it, or fails when it is locked. Node has no name for it. The system
+ * unlocks the file when its process ends in any way, so a killed process blocks nobody.
+ * macOS: a lock on the file, which others can still read. Windows: libuv's own value, which opens the file without
+ * sharing, so others can't even read it. There the holder's text is in a second file. Elsewhere the same numbers are
+ * other flags, and the file would open without a lock.
+ */
+export function lockFlag(platform: NodeJS.Platform): number {
+  if (platform === 'darwin') return 0x20;
+  if (platform === 'win32') return 0x10000000;
+  throw new Error(`The Flow tab can be locked only on macOS and Windows, and this system is ${platform}`);
+}
 
 /** The file that says who has the tab. */
 export const holderFile = (lockFile: string): string => (WINDOWS ? lockFile.replace(/(\.lock)?$/, '.holder') : lockFile);
@@ -61,8 +69,13 @@ export function withTab<T>(
   const result = (async () => {
     const file = await lock(cfg.lockFile, before, options);
     let textFile = file;
-    // Always the same length, in one write, so a reader never sees a mix of two texts
-    const write = (text: string) => void writeSync(textFile, `${text}, process ${process.pid}`.padEnd(200), 0);
+    // Always the same number of bytes, in one write, so a reader never sees a mix of two texts. A longer text is cut
+    // where a letter ends
+    const write = (text: string) => {
+      const bytes = Buffer.alloc(HOLDER_BYTES, ' ');
+      bytes.write(`${text}, process ${process.pid}`);
+      writeSync(textFile, bytes, 0, HOLDER_BYTES, 0);
+    };
     endsSoon = true;
     try {
       if (WINDOWS) textFile = openSync(holderFile(cfg.lockFile), constants.O_RDWR | constants.O_CREAT, 0o600);
@@ -94,12 +107,23 @@ async function lock(path: string, before: Promise<unknown>, { signal, seconds = 
   }
 }
 
-/** Who has the tab, or had it last. */
-export const holderOf = (path: string): string => readFileSync(holderFile(path), 'utf8').trim();
+/**
+ * Who has the tab, or had it last. On Windows the holder can have the tab a moment before its text is written. A file
+ * of an earlier version can be longer than one text, and keep the end of an older one after it.
+ */
+export function holderOf(path: string): string {
+  try {
+    return readFileSync(holderFile(path)).subarray(0, HOLDER_BYTES).toString('utf8').trim();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return 'another process';
+    throw err;
+  }
+}
 
 function openLocked(path: string): number | null {
+  const locked = constants.O_RDWR | constants.O_CREAT | (constants.O_NONBLOCK ?? 0) | lockFlag(process.platform);
   try {
-    return openSync(path, LOCKED, 0o600);
+    return openSync(path, locked, 0o600);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === TAKEN) return null;
     throw err;
