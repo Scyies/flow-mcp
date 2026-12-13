@@ -92,7 +92,7 @@ export async function withComposer<T extends object>(
         await waitForPlan(page);
         const prices = await readPrices(page);
         // Flow's page asks for a generation with a POST, as for all else that changes something. None can leave now
-        await page.route('**/*', onlyGet);
+        await page.route('**/*', onlyReads);
         const shows = await openComposer(page, labels);
         before = shows;
         // Nothing to set or attach, and nothing to do with it: the composer stays as it is, so the page needs no new load
@@ -102,7 +102,7 @@ export async function withComposer<T extends object>(
             await page.keyboard.press('Escape'); // closes the popup
             return { account, project, ...quote, settings_restored: true };
           } finally {
-            await page.unroute('**/*', onlyGet).catch(() => {});
+            await page.unroute('**/*', onlyReads).catch(() => {});
           }
         const saved = await readSaved(page);
         isBack = false;
@@ -161,8 +161,9 @@ function pictureIn(content: unknown, id: string): Picture {
 }
 
 /**
- * Takes the picture from Flow's open picker, which closes then. The picker attaches it, or mentions it after an @ in the prompt. A row of its list has no id. Its title can be that of
- * many pictures, and the outputs of one click are in no certain order. Only the address of the thumbnail belongs to one picture.
+ * Takes the picture from Flow's open picker, which closes then. The picker attaches it, or mentions it after an @ in the
+ * prompt. A row of its list has no id. Its title can be that of many pictures, and the outputs of one click are in no certain
+ * order. Only the address of the thumbnail belongs to one picture.
  */
 export async function pickPicture(page: Page, { composer }: Labels, { title, thumbnail }: Picture): Promise<void> {
   const picker = page.locator('flow-add-menu-popover-content');
@@ -236,9 +237,13 @@ async function attachReferences(page: Page, labels: Labels, pictures: Picture[],
   await openComposer(page, labels);
 }
 
-export const onlyGet = (route: Route) =>
+/** Lets only what reads leave the page: a GET, and Flow's question for the plan and the balance, which `readCredits` asks too. */
+export const onlyReads = (route: Route) => {
+  const request = route.request();
+  const isRead = request.method() === 'GET' || (request.method() === 'POST' && new URL(request.url()).searchParams.get('rpcids') === PLAN);
   // An error thrown in here would end the server, such as when the browser closes at this moment
-  (route.request().method() === 'GET' ? route.continue() : route.abort()).catch(() => {});
+  return (isRead ? route.continue() : route.abort()).catch(() => {});
+};
 
 const readSaved = (page: Page) => page.evaluate((key) => localStorage.getItem(key), SAVED);
 
@@ -260,7 +265,7 @@ export const keepUnsaved = (page: Page) =>
 /** Loads the page again and compares the settings with the earlier ones. True when they are the same. */
 async function putBack({ page, labels, load }: Pick<FlowTab, 'page' | 'labels' | 'load'>, path: string, before: Settings, saved: string | null): Promise<boolean> {
   try {
-    await page.unroute('**/*', onlyGet);
+    await page.unroute('**/*', onlyReads);
     await load(path);
     await page.getByRole('button', { name: labels.composer.settings, exact: true }).waitFor({ timeout: 20_000 }); // as for the first load
     await openComposer(page, labels);

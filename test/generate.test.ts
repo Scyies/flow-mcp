@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, click, flowGenerate, hold, outcomeOf, release, requireClickable, watchGenerations, type GenerateArgs } from '../src/generate.ts';
+import { claim, click, flowGenerate, hold, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import { inFlow, orderOf, partsOf, type FlowPart } from '../src/prompt.ts';
+import { onlyReads, type Quoted } from '../src/quote.ts';
 import type { Call } from '../src/tab-lock.ts';
 
 const project = '123e4567-e89b-12d3-a456-426614174000';
@@ -466,28 +467,39 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
 });
 
 type Send = (body?: string) => Promise<Response>;
+/** What can happen at a moment of the call: someone sends a start, loads the page again, or empties the prompt box. */
+type Person = { send: Send; reload: () => void; empty: () => void };
+type Moment = (person: Person) => unknown;
 type FlowTabOptions = {
   left?: () => number;
-  unroute?: (send: Send) => unknown;
-  clicked?: (send: Send) => unknown;
+  account?: () => string;
   evaluating?: (args: unknown, send: Send) => Promise<unknown>;
-};
+} & { [moment in 'typed' | 'balance' | 'tried' | 'unrouted' | 'clicked']?: Moment };
 
 /**
- * Flow's tab around the click. Its page runs the watcher and answers the balance and a generation as Flow did on
- * 2026-12-12. `clicked` is what Flow's page does on a click of its button, and `left` how long the turn still has.
+ * Flow's tab from the prompt to the answer. Its page runs the watcher and answers the balance and a generation as Flow did
+ * on 2026-12-12, and `onlyReads` decides what leaves until its route is taken away. `left` is how long the turn still has,
+ * and `clicked` what Flow's page does on a click of its button. The other moments are those of the call before it.
  */
-function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, evaluating = async () => {} }: FlowTabOptions = {}) {
+function flowTab({ left = () => 40_000, account = () => 'one@example.com', evaluating = async () => {}, ...moments }: FlowTabOptions = {}) {
   const sent: string[] = [];
   const media = '123e4567-e89b-12d3-a456-426614174002';
   const answers: Record<string, string> = {
     nzlxg: answer(['wrb.fr', 'nzlxg', '[845]']),
     Z9cAtf: answer(['wrb.fr', 'Z9cAtf', JSON.stringify([[[media, project]], []])]),
   };
+  let isRouted = true;
+  let text = '';
   const window: any = {
     projectRequest: { url: 'https://flow.google.com/_/data/batchexecute?rpcids=Zzl0ze', headers: [], body: 'f.req=x' },
     fetch: async (...args: [Request]) => {
-      const procedure = new URL(new Request(...args).url).searchParams.get('rpcids')!;
+      const request = new Request(...args);
+      const procedure = new URL(request.url).searchParams.get('rpcids')!;
+      if (procedure === 'nzlxg') await moments.balance?.(person);
+      let leaves = !isRouted;
+      const route = { request: () => ({ method: () => request.method, url: () => request.url }), continue: async () => void (leaves = true), abort: async () => {} };
+      if (isRouted) await onlyReads(route as never);
+      if (!leaves) throw new TypeError('Failed to fetch');
       sent.push(procedure);
       return new Response(answers[procedure] ?? 'the answer');
     },
@@ -497,75 +509,119 @@ function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, 
   const run = (work: Function, ...args: unknown[]) => new Function(...Object.keys(scope), `return ${work}`)(...Object.values(scope))(...args);
   run(watchGenerations, ['nzlxg'], claim);
   const send: Send = (body = images(image())) => window.fetch('https://flow.google.com/_/data/batchexecute?rpcids=Z9cAtf', { method: 'POST', body });
+  const person: Person = { send, reload: () => void delete window.flowGeneration, empty: () => void (text = '') };
   // The button that starts a generation is the one that the server finds by its role
-  const button = { waitFor: async () => {}, click: async (options?: { trial?: boolean }) => void (options?.trial || clicked(send)) };
+  const button = { waitFor: async () => {}, click: async (options?: { trial?: boolean }) => void (await moments[options?.trial ? 'tried' : 'clicked']?.(person)) };
   const locator = {
     waitFor: async () => {},
     click: async () => {},
     getByRole: () => button,
     getByLabel: () => locator,
-    evaluateAll: async () => ['Google Account: One (one@example.com)'],
+    evaluate: async (work: Function) => run(work, { textContent: text }),
+    evaluateAll: async () => [`Google Account: One (${account()})`],
   };
   const page = {
     evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, structuredClone(args))), // the page gets a copy
-    unroute: async () => void (await unroute(send)),
-    keyboard: { press: async () => {}, insertText: async () => {} },
+    unroute: async () => ((isRouted = false), void (await moments.unrouted?.(person))),
+    keyboard: { press: async () => {}, insertText: async (more: string) => ((text += more), void (await moments.typed?.(person))) },
+    isClosed: () => false,
     locator: () => locator,
   };
   let extended = 0;
   const tab = { page, labels: { composer: { generate: 'Gerar' } }, account: 'one@example.com', left, extend: () => void extended++ } as never;
-  return { tab, page: page as never, window, sent, send, extended: () => extended, media };
+  return { tab, page: page as never, window, sent, send, extended: () => extended, isRouted: () => isRouted, media };
 }
 
-test('from the moment the routes go until a generation is armed, the page lets none out, and the balance leaves', async () => {
-  let person: Promise<unknown> | undefined;
-  const { page, sent, send } = flowTab({ unroute: (send) => void (person = send(images(image([[['mine']]])))) });
-  await hold(page);
-  assert.equal(await release(page), 845);
-  await assert.rejects(person!, /Z9cAtf before the server's click/);
-  // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
-  await assert.rejects(send(), /before the server's click/);
-  assert.deepEqual(sent, ['nzlxg']);
+const call: GenerateArgs = { project, prompt, type: 'image', model: 'Nano Banana 3', ratio: '1:1', resolution: '2k', count: 1, max_credits: 0, key: 'the order of events' };
+// Flow's price list has for a model: its name in the request (0), the price by plan (4), and what it can be used with (8)
+const quotedAt = (total: number): Quoted => {
+  const { project, prompt, length, ...settings } = generation.asked;
+  const use = Object.assign([], { 0: 'BELUGA', 4: [[1, [[null, total]]]], 8: [[[[1]]]] });
+  return { quote: { total_credits: total, ...settings, length: null }, prices: { plan: 1, models: [Object.assign([], { 5: [['Nano Banana 3', [use]]] })] }, pictures: [] };
+};
+/** Runs `start`, and gives its answer or error, what the caller was told about the record, and the record itself. */
+async function startOn(tab: never, { max_credits = 0, total = 0, quoted = quotedAt(total), client = signal } = {}) {
+  let noted: Generation | undefined;
+  const result: any = await start(cfg, { ...call, max_credits }, tab, quoted, client, (record) => void (noted = record)).catch((error: Error) => ({ error: error.message }));
+  const record = readGeneration(cfg, call.key);
+  if (record) dropGeneration(cfg, call.key);
+  return { ...result, noted: noted?.state, record: record?.state } as { error?: string; state?: string; noted?: string; record?: string };
+}
+
+test('the prompt is there before the record, the record before the click, and the request of the click leaves', async () => {
+  const events: string[] = [];
+  const at = (name: string) => () => void events.push(`${name}: ${readGeneration(cfg, call.key) ? 'a record' : 'no record'}, routes ${tab.isRouted() ? 'on' : 'off'}`);
+  const tab = flowTab({ typed: at('typed'), balance: at('balance'), tried: at('tried'), clicked: async ({ send }) => (at('clicked')(), void (await send())) });
+  const { state, noted, record } = await startOn(tab.tab);
+  assert.deepEqual([state, noted, record], ['submitted', 'submitted', 'submitted']);
+  assert.deepEqual(events, [
+    'typed: no record, routes on',
+    'balance: no record, routes on',
+    'tried: no record, routes on',
+    'clicked: a record, routes off',
+    'balance: a record, routes off', // after the click
+  ]);
+  assert.deepEqual(tab.sent, ['nzlxg', 'Z9cAtf', 'nzlxg']);
 });
 
-test('a start while the prompt is typed is stopped, and the routes stay', async () => {
-  let unrouted = 0;
-  const { page, sent, send } = flowTab({ unroute: () => unrouted++ });
-  await hold(page);
-  await assert.rejects(send(), /before the server's click/);
-  await assert.rejects(release(page), /Z9cAtf before the server's click/);
-  assert.deepEqual([unrouted, sent], [0, []]);
+for (const moment of ['typed', 'balance', 'tried', 'unrouted'] as const)
+  test(`a person's start is stopped and ends the call without a record (${moment})`, async () => {
+    let clicks = 0;
+    let person: Promise<unknown> | undefined;
+    const start: Moment = ({ send }) => void (person ??= assert.rejects(send(), /before the server's click/));
+    const { tab, sent, send } = flowTab({ [moment]: start, clicked: () => clicks++ });
+    const { error, noted, record } = await startOn(tab);
+    await person;
+    assert.match(error!, /Z9cAtf before the server's click.*Nothing was started, and the key can be used again/);
+    await assert.rejects(send()); // the page holds it back until it loads again
+    assert.deepEqual([clicks, noted, record, sent.includes('Z9cAtf')], [0, undefined, undefined, false]);
+  });
+
+for (const moment of ['typed', 'balance', 'tried'] as const)
+  test(`a person's start is stopped also after the page was loaded again, and ends the call without a record (${moment})`, async () => {
+    let clicks = 0;
+    let person: Promise<unknown> | undefined;
+    const start: Moment = ({ send, reload }) => void (person ??= (reload(), assert.rejects(send(images(image([[['mine']]]))), /Failed to fetch/)));
+    const { tab, sent, send, isRouted } = flowTab({ [moment]: start, clicked: () => clicks++ });
+    const { error, noted, record } = await startOn(tab);
+    await person;
+    assert.match(error!, /loaded again during the call.*Nothing was started, and the key can be used again/);
+    assert.deepEqual([clicks, noted, record, sent.includes('Z9cAtf'), isRouted()], [0, undefined, undefined, false, true]);
+    // When the routes go, to load the page with the earlier settings, a request that comes late is stopped too
+    await (tab as any).page.unroute();
+    await assert.rejects(send(), /loaded again/);
+  });
+
+test('when the page is loaded again after the routes are gone, a start can have left, so the record stays', async () => {
+  const { tab } = flowTab({ unrouted: ({ reload }) => reload() });
+  const { state, noted, record } = await startOn(tab);
+  assert.deepEqual([state, noted, record], ['unknown', 'clicked', 'clicked']);
 });
 
-test('when the page was loaded again, nothing holds it any more, so the routes stay', async () => {
-  let unrouted = 0;
-  const { page, window } = flowTab({ unroute: () => unrouted++ });
-  await hold(page);
-  delete window.flowGeneration;
-  await assert.rejects(release(page), /loaded again/);
-  assert.equal(unrouted, 0);
-});
+for (const [name, options, limits, problem] of [
+  ['a price above max_credits', {}, { total: 1 }, /costs 1 credits, and max_credits is 0/],
+  ['a price above the balance', {}, { total: 900, max_credits: 900 }, /costs 900 credits, and the account has 845/],
+  ['another account in the window', { account: () => 'two@example.com' }, {}, /account changed during the call/],
+  ['too little time for the click', { left: () => 9_000 }, {}, /Too little of the call's time/],
+  ['a client that gave up', {}, { client: AbortSignal.abort() }, /^The call or the session ended before the click/],
+  ['a price list in another form', {}, { quoted: { ...quotedAt(0), prices: { plan: 1, models: [] } } }, /price list in a new way/],
+  ["a person's click that emptied the box", { typed: ({ empty }: Person) => empty(), tried: () => { throw new Error('disabled'); } }, {}, /prompt box was emptied.*used the window.*can't be clicked/],
+] as [string, FlowTabOptions, Parameters<typeof startOn>[1], RegExp][])
+  test(`${name} starts nothing, and the key has no record`, async () => {
+    let clicks = 0;
+    const { tab, sent } = flowTab({ ...options, clicked: () => clicks++ });
+    const { error, noted, record } = await startOn(tab, limits);
+    assert.match(error!, problem);
+    assert.deepEqual([clicks, noted, record, sent.includes('Z9cAtf')], [0, undefined, undefined, false]);
+  });
 
-const armed = { ...anImage, state: 'ready' as const };
-test('a start between the prompt and the record is stopped, and then the server does not click', async () => {
-  let clicks = 0;
-  const { tab, page, sent, send } = flowTab({ clicked: () => clicks++ });
-  await hold(page);
-  await release(page);
-  await assert.rejects(send(), /before the server's click/); // with the very prompt that was asked for
-  const outcome = await click(tab, armed, signal);
-  assert.equal(outcome.state, 'stopped');
-  assert.match((outcome as { reason: string }).reason, /Z9cAtf before the server's click/);
-  await assert.rejects(send());
-  assert.deepEqual([clicks, sent], [0, ['nzlxg']]);
-});
-
+const armed = { ...anImage, state: 'held' as const };
 test('a page that was loaded again is not armed, and gets no click', async () => {
   let clicks = 0;
   const { tab, window } = flowTab({ clicked: () => clicks++ });
   const outcome = await click(tab, armed, signal);
   assert.equal(outcome.state, 'stopped');
-  assert.deepEqual([clicks, window.flowGeneration], [0, undefined]);
+  assert.deepEqual([clicks, window.flowGeneration.state], [0, 'stopped']);
 });
 
 test('a call that ended before the click starts nothing', async () => {
@@ -592,7 +648,7 @@ async function clickOn(t: TestContext, tab: never, signal = new AbortController(
 }
 
 test("a click whose request Flow answers is submitted, and the steps after it get the turn's whole time again", async (t) => {
-  const { tab, media, extended } = flowTab({ clicked: (send) => void send() });
+  const { tab, media, extended } = flowTab({ clicked: ({ send }) => void send() });
   const { outcome, took } = await clickOn(t, tab);
   assert.deepEqual(outcome, { state: 'submitted', media_ids: [media] });
   assert.ok(took < 1_000, `took ${took} ms`);
@@ -630,9 +686,10 @@ test('the wait for Flow\'s answer ends before the time limit of the call closes 
   assert.equal(extended(), 1);
 });
 
-test('with too little time left to see what a click does, or after the client gave up, there is an error before the record', async () => {
+test('with too little time left to see what a click does, or after the client gave up, the last checks give an error', async () => {
   let clicks = 0;
-  const { tab } = flowTab({ clicked: () => clicks++ });
+  const { tab, page } = flowTab({ clicked: () => clicks++ });
+  await hold(page);
   await requireClickable(tab, signal);
   await assert.rejects(requireClickable(tab, AbortSignal.abort()), /ended before the click/);
   await assert.rejects(requireClickable(flowTab({ left: () => 9_000, clicked: () => clicks++ }).tab, signal), /Too little of the call's time/);

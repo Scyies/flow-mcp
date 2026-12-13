@@ -9,7 +9,7 @@ import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
 import { inFlow, orderOf, partsOf, type FlowPart, type Part } from './prompt.ts';
-import { onlyGet, pickPicture, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Picture, type Quoted, type Settings, type Use } from './quote.ts';
+import { onlyReads, pickPicture, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Picture, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -105,9 +105,10 @@ export async function start(
     clicked_at: new Date().toISOString(),
     state: 'clicked',
   };
+  const armed = armedFor(job, asked, parts, quoted); // before the record, as an error here must not use up the key
   addGeneration(cfg, clicked);
   note(clicked);
-  const outcome = await click(tab, armedFor(job, asked, parts, quoted), signal);
+  const outcome = await click(tab, armed, signal);
   if (outcome.state === 'stopped') {
     dropGeneration(cfg, key);
     note(undefined);
@@ -174,20 +175,32 @@ async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
 
 /**
  * All that can fail or take long before the click. Nothing can start a generation meanwhile, whoever clicks, and the key
- * has no record yet. So an error leaves the key free. Gives the balance.
+ * has no record yet. So an error leaves the key free. Gives the balance. Two guards are on: the page's hold, which also
+ * stays when this server ends, and the route of `withComposer`, which also stays when the page loads again.
  */
 async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal: AbortSignal): Promise<number> {
   const { page } = tab;
+  let typed = 0;
+  // A person's click empties the box. Flow's request can stay away then: it asks for a token first, and that can't leave either
+  const isEmptied = async () =>
+    parts.slice(0, typed).some((part) => typeof part === 'number' || part.trim()) &&
+    (await promptBox(page).evaluate((box) => !box.textContent?.trim(), undefined, { timeout: 1_000 }).catch(() => false));
   try {
     await hold(page);
-    await typePrompt(tab, parts, pictures, signal);
-    const credits = await release(page);
+    for (; typed < parts.length; typed++) {
+      requireTime(tab, signal);
+      if (await isEmptied()) throw new Error('The rest of the prompt was not typed');
+      await typePart(tab, parts, typed, pictures);
+    }
+    const credits = await readCredits(page);
     await requireClickable(tab, signal);
     return credits;
   } catch (err) {
     if (page.isClosed()) throw err;
-    // A person who clicked in the window can be why the rest went wrong
-    const reason = (await page.evaluate(whyNotHeld).catch(() => null)) ?? (err as Error).message.split('\n')[0];
+    // A person who used the window can be why the rest went wrong
+    const problem = (err as Error).message.split('\n')[0];
+    const why = (await isEmptied()) ? `Flow's prompt box was emptied during the call, so someone most likely used the window. ${problem}` : problem;
+    const reason = (await page.evaluate(whyNotHeld).catch(() => null)) ?? why;
     throw new Error(`${reason}. Nothing was started, and the key can be used again`);
   }
 }
@@ -198,36 +211,36 @@ function requireTime({ left }: Pick<FlowTab, 'left'>, signal: AbortSignal): void
   if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
 }
 
-/** Types the prompt, with a mention of a picture for each pointer. `claim` checks all of it in the request. */
-async function typePrompt(tab: Pick<FlowTab, 'page' | 'labels' | 'left'>, parts: Part[], pictures: Picture[], signal: AbortSignal): Promise<void> {
-  const { page, labels } = tab;
-  await page.keyboard.press('Escape'); // closes the popup with the settings
-  const box = page.locator('flow-prompt-box [role=textbox]');
-  await (await shown(box, 'the prompt box', THIS_FILE)).click({ timeout: 10_000 });
-  for (const [i, part] of parts.entries()) {
-    requireTime(tab, signal);
+const promptBox = (page: Page) => page.locator('flow-prompt-box [role=textbox]');
+
+/** Types one part of the prompt: a text, or the mention of a picture for a pointer. `claim` checks all of it in the request. */
+async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, pictures: Picture[]): Promise<void> {
+  const part = parts[i];
+  const box = promptBox(page);
+  if (i === 0) {
+    await page.keyboard.press('Escape'); // closes the popup with the settings
+    await (await shown(box, 'the prompt box', THIS_FILE)).click({ timeout: 10_000 });
+  } else
     // After a text with line breaks, the caret is not at its end
-    if (i > 0)
-      await box.evaluate((box: HTMLElement) => {
-        box.focus();
-        getSelection()!.selectAllChildren(box);
-        getSelection()!.collapseToEnd();
-      });
-    if (typeof part === 'string') {
-      // In one piece, as Enter would start the generation. But Flow's box drops line breaks that come without other text
-      if (part.trim() || !part.includes('\n')) await page.keyboard.insertText(part);
-      else for (const char of part) await (char === '\n' ? page.keyboard.press('Shift+Enter') : page.keyboard.insertText(char));
-      continue;
-    }
-    // Flow opens its picker only for an @ that is typed after a space or at the start of a line
-    const before = parts[i - 1];
-    if (typeof before === 'string' && !/[ \n]$/.test(before)) await page.keyboard.insertText(' ');
-    await page.keyboard.type('@');
-    const { id, title } = pictures[part];
-    await pickPicture(page, labels, pictures[part]);
-    const earlier = parts.slice(0, i).filter((other) => other === part).length;
-    await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
+    await box.evaluate((box: HTMLElement) => {
+      box.focus();
+      getSelection()!.selectAllChildren(box);
+      getSelection()!.collapseToEnd();
+    });
+  if (typeof part === 'string') {
+    // In one piece, as Enter would start the generation. But Flow's box drops line breaks that come without other text
+    if (part.trim() || !part.includes('\n')) await page.keyboard.insertText(part);
+    else for (const char of part) await (char === '\n' ? page.keyboard.press('Shift+Enter') : page.keyboard.insertText(char));
+    return;
   }
+  // Flow opens its picker only for an @ that is typed after a space or at the start of a line
+  const before = parts[i - 1];
+  if (typeof before === 'string' && !/[ \n]$/.test(before)) await page.keyboard.insertText(' ');
+  await page.keyboard.type('@');
+  const { id, title } = pictures[part];
+  await pickPicture(page, labels, pictures[part]);
+  const earlier = parts.slice(0, i).filter((other) => other === part).length;
+  await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
 }
 
 /**
@@ -236,22 +249,14 @@ async function typePrompt(tab: Pick<FlowTab, 'page' | 'labels' | 'left'>, parts:
  */
 export const hold = (page: Page) => page.evaluate(() => void ((window as any).flowGeneration = { state: 'held' }));
 
-/** Runs in the page. Null while the page holds every generation back, and none was tried. */
-const whyNotHeld = (): string | null => {
-  const guard = (window as any).flowGeneration as Guard | undefined;
-  return guard?.state === 'held' ? null : (guard?.reason ?? 'The page was loaded again during the call');
-};
-
 /**
- * Takes away the routes that let only a GET leave the page while the composer was set and the prompt typed, and reads the
- * balance. From then on only what the page itself holds back is stopped, so first it looks whether it does.
+ * Runs in the page. Null while the page holds every generation back, and none was tried. A page that was loaded again holds
+ * nothing, so from here on it stops them all: the routes go before it loads once more (see `withComposer`).
  */
-export async function release(page: Page): Promise<number> {
-  const problem = await page.evaluate(whyNotHeld);
-  if (problem) throw new Error(problem);
-  await page.unroute('**/*', onlyGet);
-  return readCredits(page);
-}
+const whyNotHeld = (): string | null => {
+  const guard: Guard = ((window as any).flowGeneration ??= { state: 'stopped', reason: 'The page was loaded again during the call' });
+  return guard.state === 'held' ? null : guard.reason!;
+};
 
 /** The last checks before the record of the key is written. */
 export async function requireClickable(tab: Pick<FlowTab, 'page' | 'labels' | 'account' | 'left'>, signal: AbortSignal): Promise<void> {
@@ -265,6 +270,8 @@ export async function requireClickable(tab: Pick<FlowTab, 'page' | 'labels' | 'a
   // The user can switch the account in the window at any time
   if ((await readAccount(tab.page)) !== tab.account) throw new Error("The window's account changed during the call");
   requireTime(tab, signal);
+  const problem = await tab.page.evaluate(whyNotHeld);
+  if (problem) throw new Error(problem);
 }
 
 const buttonIn = ({ page, labels }: Pick<FlowTab, 'page' | 'labels'>) =>
@@ -290,7 +297,7 @@ type Armed = {
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
   ratio?: number;
   resolution?: number;
-  state: 'ready' | 'stopped' | 'sent' | 'answered' | 'lost';
+  state: 'held' | 'ready' | 'stopped' | 'sent' | 'answered' | 'lost';
   reason?: string;
   answer?: string;
 };
@@ -302,7 +309,7 @@ function armedFor(id: string, { type, project, count, start_frame: frame, refere
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
   const order = references && orderOf(references, parts);
-  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, pictures), count, models, ...numbers, state: 'ready' };
+  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, pictures), count, models, ...numbers, state: 'held' };
 }
 
 /**
@@ -368,28 +375,28 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
   must(calls[0][0][0] === procedure, 'another procedure');
   must(!isReferencedVideo || request.length === 3, `${request.length} fields, not 3`);
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
-  // The texts of a prompt and the mentions between them: a text, a mention, a text and so on. A second text in a row counts as a mention
+  // The texts of a prompt, and the other parts between them: the mentions, and a second text in a row, which nobody asked for
   const split = (parts: any[]) => {
     const texts = [''];
-    const mentions: unknown[] = [];
+    const others: unknown[] = [];
     const isText = (part: any) => part?.length === 1 && typeof part[0] === 'string';
     for (const [i, part] of parts.entries())
-      if (isText(part) && !isText(parts[i - 1])) texts[mentions.length] = part[0];
-      else texts[mentions.push(part)] = '';
-    return { texts, mentions };
+      if (isText(part) && !isText(parts[i - 1])) texts[others.length] = part[0];
+      else texts[others.push(part)] = '';
+    return { texts, others };
   };
   const asked = split(prompt);
   // Flow puts a space after a mention, and the server one before it where Flow needs that. Nothing else may differ
   const fits = (text: string, i: number) => {
-    const [before, after] = [i > 0, i < asked.mentions.length].map((isNextToMention) => (isNextToMention ? ['', ' '] : ['']));
+    const [before, after] = [i > 0, i < asked.others.length].map((isNextToMention) => (isNextToMention ? ['', ' '] : ['']));
     return before.some((space) => after.some((other) => text === space + asked.texts[i] + other));
   };
   for (const output of outputs) {
     const text = isImage ? output[8] : output[0];
     const parts = (isImage ? text : text?.[2])?.[0];
     must(Array.isArray(parts) && same(text, isImage ? [parts] : [null, null, [parts]]), 'another prompt, or something attached to it');
-    const { texts, mentions } = split(parts);
-    must(same(mentions, asked.mentions) && texts.every(fits), 'another prompt, or something attached to it');
+    const { texts, others } = split(parts);
+    must(same(others, asked.others) && texts.every(fits), 'another prompt, or something attached to it');
     must(!isImage || [0, 1, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
     const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
@@ -458,6 +465,13 @@ export async function click(tab: Pick<FlowTab, 'page' | 'labels' | 'left' | 'ext
       return isHeld;
     }, armed);
     if (!isArmed) return settled({ state: 'stopped', reason: (await page.evaluate(whyNotHeld))! });
+    // The page goes on holding until the route is gone. Or a person's click would pass here and fail there, and use up the key.
+    // When the page loads again after this, a start can leave, so every error from here on keeps the record
+    await page.unroute('**/*', onlyReads);
+    await page.evaluate(() => {
+      const armed = (window as any).flowGeneration as Armed;
+      if (armed.state === 'held') armed.state = 'ready';
+    });
     if (signal.aborted) await stop(ABORTED);
     // A person can have clicked in the window meanwhile, or the click can fail and have worked all the same. The page knows
     if ((await look()).state === 'ready') await buttonIn(tab).click({ timeout: CLICK_MS }).catch(() => {});

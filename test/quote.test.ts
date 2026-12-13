@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, useOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyReads, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, useOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -180,17 +180,20 @@ test('a total counts only when it is the one of the settings on the page', () =>
   assert.throws(() => checkedTotal('A geração vai usar 48 créditos', [], labels), /has no price.*src\/quote\.ts/);
 });
 
-test('while the server quotes, only a GET leaves the page', async () => {
-  const fate = async (method: string) => {
+test('while the server sets the composer, only a GET and the question for the balance leave the page', async () => {
+  const fate = async (method: string, procedure = 'Zzl0ze') => {
     let done = '';
     const end = (what: string) => async () => void (done += what);
-    await onlyGet({ request: () => ({ method: () => method }), continue: end('sent'), abort: end('stopped') } as never);
+    const request = { method: () => method, url: () => `https://flow.google.com/_/data/batchexecute?rpcids=${procedure}&hl=en` };
+    await onlyReads({ request: () => request, continue: end('sent'), abort: end('stopped') } as never);
     return done;
   };
   assert.equal(await fate('GET'), 'sent');
+  assert.equal(await fate('POST', 'nzlxg'), 'sent');
   for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']) assert.equal(await fate(method), 'stopped', method);
+  for (const procedures of ['Z9cAtf', 'nzlxg,Z9cAtf', 'Z9cAtf&x=nzlxg', '']) assert.equal(await fate('POST', procedures), 'stopped', procedures);
   const gone = async () => { throw new Error('the browser closed'); };
-  await onlyGet({ request: () => ({ method: () => 'GET' }), continue: gone, abort: gone } as never);
+  await onlyReads({ request: () => ({ method: () => 'GET', url: () => 'https://flow.google.com/' }), continue: gone, abort: gone } as never);
 });
 
 /** Runs a function as the page does: from its text, with only what the page has. */
