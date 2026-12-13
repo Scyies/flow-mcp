@@ -86,10 +86,11 @@ function fakePage(t: TestContext) {
   }
   let pictures = 0;
   const window: any = {
-    fetch: async (_: string, init?: RequestInit) => {
+    fetch: async (input: string | Request, init?: RequestInit) => {
       pictures++;
       if (!window.hangs) return new Response('an answer');
-      return new Promise((_, fail) => init!.signal!.addEventListener('abort', () => fail(new Error('aborted'))));
+      const signal = init?.signal ?? (input as Request).signal; // as fetch takes it
+      return new Promise((_, fail) => signal!.addEventListener('abort', () => fail(new Error('aborted'))));
     },
   };
   Object.assign(globalThis, { window, XMLHttpRequest: FakeRequest });
@@ -167,6 +168,29 @@ test('after the stop nothing leaves the page, and what runs is ended', async (t)
   window.stopUpload(false);
   await assert.rejects(sent, /aborted/);
   assert.deepEqual([picture.isSent, picture.answer], [true, '']);
+});
+
+/** The promise, or a result when it has not ended after a second. */
+const soon = (promise: Promise<unknown>) => Promise.race([promise, new Promise((done) => setTimeout(done, 1000, 'still running'))]);
+
+test("a picture's request ends with its own signal and with the stop, also when it is a Request", async (t) => {
+  const { window, begin } = fakePage(t);
+  window.hangs = true;
+  const address = 'https://flow.google.com/x?rpcids=maseQ';
+  for (const send of [
+    (signal: AbortSignal) => window.fetch(address, { method: 'POST', signal }),
+    (signal: AbortSignal) => window.fetch(new Request(address, { signal })),
+  ]) {
+    begin(null);
+    const own = new AbortController();
+    const byFlow = send(own.signal);
+    own.abort();
+    await assert.rejects(soon(byFlow), /aborted/);
+    begin(null);
+    const stopped = send(new AbortController().signal);
+    window.stopUpload(false);
+    await assert.rejects(soon(stopped), /aborted/);
+  }
 });
 
 test('the page is stopped for what has not begun only when that is so', (t) => {
