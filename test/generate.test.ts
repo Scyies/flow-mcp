@@ -290,7 +290,7 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
   for (const [wrong, problem] of [
     [{ project: 'x' }, /is not a page of Flow/],
     [{ start_frame: own }, /Only a video can begin with a picture/],
-    [{ type: 'video' as const, references: [own] }, /Only an image can be made after references/],
+    [{ type: 'video' as const, start_frame: id, references: [own] }, /start_frame.*references.*Leave.*out/],
     [{ references: [own, own] }, /twice/],
     [{ length: 8 }, /An image has no length/],
   ] as [Partial<GenerateArgs>, RegExp][])

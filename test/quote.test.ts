@@ -285,11 +285,16 @@ test('a first frame is a finished picture of the project, and only a video has o
   assert.throws(() => pictureFor(content, 'a', { type: 'image' }), /Only a video/);
 });
 
-test('references are finished pictures of the project in the order that was asked for, each once, and only for an image', () => {
+test('references are finished pictures of the project in the order that was asked for, each once, for an image or a video', () => {
   assert.deepEqual(referencesFor(content, ['d', 'a'], { type: 'image' }).map(({ thumbnail }) => thumbnail), ['thumbnail_of-d', 'thumbnail_of-a']);
+  assert.deepEqual(referencesFor(content, ['d', 'a'], { type: 'video' }).map(({ thumbnail }) => thumbnail), ['thumbnail_of-d', 'thumbnail_of-a']);
   assert.throws(() => referencesFor(content, ['a', 'a'], { type: 'image' }), /twice/);
   assert.throws(() => referencesFor(content, ['a', 'x'], { type: 'image' }), /no finished picture/);
-  assert.throws(() => referencesFor(content, ['a'], { type: 'video' }), /Only an image/);
+});
+
+test('a video reference tells the caller that only pictures work so far', () => {
+  assert.throws(() => referencesFor(content, ['b'], { type: 'video' }), /Only pictures work in references for a video so far.*flow_assets/);
+  assert.throws(() => referencesFor(content, ['b'], { type: 'image' }), /no finished picture/);
 });
 
 test('a picture without a thumbnail that the server can read is an error', () => {
@@ -320,8 +325,7 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
     [{ project: `${project}/../..` }, /is not a page of Flow/],
     [{ project, type: 'image', start_frame: 'a' }, /Only a video can begin with a picture\. Leave start_frame out$/],
     [{ project, start_frame: 'a' }, /Only a video can begin with a picture/],
-    [{ project, type: 'video', references: ['a'] }, /Only an image can be made after references/],
-    [{ project, type: 'video', start_frame: 'a', references: ['b'] }, /Only an image can be made after references/],
+    [{ project, type: 'video', start_frame: 'a', references: ['b'] }, /start_frame.*references.*Leave.*out/],
     [{ project, type: 'image', start_frame: 'a', references: ['b'] }, /Only a video can begin with a picture/],
     [{ project, type: 'image', references: ['a', 'b', 'a'] }, /references has the media id "a" twice$/],
     [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],

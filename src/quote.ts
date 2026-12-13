@@ -30,7 +30,7 @@ const SAVED = 'flow-prompt-box-settings';
 /** Next to it are Flow's notes of the settings that it has reset itself, such as a model that is gone. */
 const ALL_SAVED = 'flow-prompt-box-';
 
-/** The media ids of pictures in the project: the one that a video begins with, or those that an image is made after. */
+/** The media ids of pictures in the project: a video's first frame, or references for an image or a video. */
 export type Attached = { start_frame?: string; references?: string[] };
 
 export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted) =>
@@ -48,11 +48,11 @@ export function requireComposable({ project, start_frame, references, ...wanted 
 
 const NO_LENGTH = 'An image has no length. Leave length out';
 
-/** Only a video can begin with a picture, and only an image is made after references, each of them once. */
+/** Only a video can begin with a picture. An image or a video takes references, each of them once. */
 function requireAttachable({ type }: Wanted, { start_frame, references }: Attached): void {
   if (start_frame !== undefined && type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
   if (references === undefined) return;
-  if (type !== 'image') throw new Error('Only an image can be made after references. Leave references out, or give a video a start_frame');
+  if (start_frame !== undefined) throw new Error('start_frame and references use different video modes. Leave one of them out');
   const twice = references.find((id, i) => references.indexOf(id) !== i);
   if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
 }
@@ -144,9 +144,11 @@ export function pictureFor(content: unknown, id: string, wanted: Wanted): Pictur
   return pictureIn(content, id);
 }
 
-/** The same for the pictures that an image is made after, in this order. */
+/** The same for reference pictures, in this order. */
 export function referencesFor(content: unknown, ids: string[], wanted: Wanted): Picture[] {
   requireAttachable(wanted, { references: ids });
+  if (wanted.type === 'video' && itemsOf(content).some(({ media_id, type }) => type === 'video' && ids.includes(media_id!)))
+    throw new Error('Only pictures work in references for a video so far. flow_assets lists the pictures of this project');
   return ids.map((id) => pictureIn(content, id));
 }
 
