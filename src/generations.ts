@@ -97,12 +97,16 @@ export function findGenerations(cfg: FlowConfig, jobs: string[]): Generation[] {
   });
 }
 
-/** What one output of this job has cost: all outputs of a click have the same price. null when this server has no record of the job. */
-export function creditsForOne(cfg: FlowConfig, job: string | null): number | 'unknown' | null {
+/**
+ * What one output of this job has cost: all outputs of a click have the same price. null when this server has no record
+ * of the job. With `outputsOf`, what the project has of the job, it is unknown in the same cases as in flow_wait, such as
+ * when another output of a paid click failed.
+ */
+export function creditsForOne(cfg: FlowConfig, job: string | null, outputsOf?: (generation: Generation) => Output[]): number | 'unknown' | null {
   if (!job) return null; // such as an upload
   const generation = recordOf(cfg, job) ?? readAll(cfg).generations.find((generation) => generation.job === job);
   if (!generation) return null;
-  const spent = creditsSpent(generation);
+  const spent = outputsOf ? reportOn(generation, outputsOf(generation)).credits_spent : creditsSpent(generation);
   return spent === 'unknown' ? spent : spent / generation.asked.count;
 }
 

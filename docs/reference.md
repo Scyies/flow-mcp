@@ -155,7 +155,8 @@ started, and answers like `flow_wait`, with `credits_now`. Use a new key for ano
 They have the prompts and the account, and nothing deletes them.
 
 `credits_spent` is `unknown` when the balance changed by another amount than the price, for example because you generated
-something by hand at the same moment, and when an output that costs credits failed.
+something by hand at the same moment, and when an output that costs credits failed. `flow_download` gives what one output
+has cost, and it is `unknown` in the same cases, also for an output that was made when another one of its click failed.
 
 **What a client can read without calling.** Every argument has a description in the tool's schema. Every tool states
 the four MCP hints (`annotations`): `flow_status`, `flow_projects`, `flow_assets`, `flow_quote` and `flow_wait` only read.

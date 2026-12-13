@@ -130,6 +130,20 @@ test('what this process remembers follows its own changes of the records', () =>
   assert.equal(readGeneration(cfg, paid.key), null);
 });
 
+test('the credits of one output agree with flow_wait when another output of its click failed', () => {
+  const cfg = newFolder();
+  const free: Generation = { ...paid, key: 'free', job: 'FREE', total_credits: 0, credits_after: 100 };
+  addGeneration(cfg, paid);
+  addGeneration(cfg, free);
+  const outputs = (...states: string[]) => (generation: Generation) => generation.media_ids!.map((id, i) => out(id, states[i]));
+  assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'failed')), 'unknown');
+  assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'canceled')), 'unknown');
+  assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'success')), 10);
+  assert.equal(creditsForOne(cfg, paid.job, outputs('success', 'pending')), 10);
+  assert.equal(creditsForOne(cfg, free.job, outputs('success', 'failed')), 0);
+  assert.equal(creditsForOne(cfg, paid.job), 10); // nobody looked at the project
+});
+
 test('an output that no click made, such as an upload, never makes it read the records', () => {
   const notAFolder = join(home, 'a-file');
   writeFileSync(notAFolder, '');

@@ -13,7 +13,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import type { Page } from 'playwright-core';
 import { z } from 'zod';
-import { ask, itemsOf, jobOf, keepAnswers, readProject } from './assets.ts';
+import { ask, itemsOf, jobOf, keepAnswers, outputsOf, readProject } from './assets.ts';
 import { fullPath, type FlowConfig } from './config.ts';
 import { creditsForOne } from './generations.ts';
 import type { Call } from './tab-lock.ts';
@@ -49,7 +49,7 @@ export async function flowDownload(
   const path = projectPage(project);
   const place = { ...rest, folder: fullPath(folder)! };
   if (place.name) requireFree(join(place.folder, place.name), place.overwrite);
-  const { account, prompt, model, job, ...original } = await turn(() =>
+  const { account, prompt, model, job, content, ...original } = await turn(() =>
     inFlowTab(
       cfg,
       path,
@@ -58,7 +58,7 @@ export async function flowDownload(
     ),
   );
   // From here on the call doesn't need the tab: the link works without Flow's cookies, for about 6 hours
-  return { account, ...(await saveOriginal(original, place, signal)), media_id: id, prompt, model, credits_spent: creditsForOne(cfg, job), project };
+  return { account, ...(await saveOriginal(original, place, signal)), media_id: id, prompt, model, credits_spent: creditsForOne(cfg, job, (generation) => outputsOf(content, generation)), project };
 }
 
 /** Flow's requests for one medium and for the list of its models, by the names of the procedures that they call. */
@@ -74,7 +74,7 @@ async function findOriginal(page: Page, project: string, id: string) {
   if (state !== 'success') throw new Error(`Flow has no finished file of this ${type}. Its state is ${state}`);
   const [medium, models] = await Promise.all([ask(page, MEDIUM, [id]), ask(page, MODELS, []).catch(() => null)]);
   const { model, ...facts } = factsOf(medium, type, id);
-  return { ...facts, type, title, id, job: jobOf(content, id), model: model && modelName(models, model) };
+  return { ...facts, type, title, id, job: jobOf(content, id), content, model: model && modelName(models, model) };
 }
 
 /** Flow's keys for its image models, all that the code of its page has. A video names its key itself. */
