@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, type Popup, type Settings } from '../src/quote.ts';
+import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyGet, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -242,6 +242,37 @@ test("takes the plan from Flow's answer about the account, and 0 or none for the
 
 test('a video with a first frame has its own price in the list', () => {
   assert.deepEqual(totalsOf({ models, plan: 2 }, { ...omniSettings, count: 1 }, 'frame'), [99]);
+});
+
+// HTrJv, 2026-12-13: pictures to video, alongside text-only and first-frame prices.
+const videoPrices: Prices = { models: [[null, null, null, [], [
+  ['Omni 1.2 Flash', [
+    use(all(3), { video: [[[[1, 6]], [[1, 6, 18, 19]], [[1, 6, 18]]]], most: 10, length: 3, resolution: [[4]] }).with(0, 'macaron_cookie_r2v_3s_360p'),
+    use(all(9), { video: [[[[1, 6]]]], most: 10, length: 3, resolution: [[1]] }).with(0, 'macaron_cookie_r2v_3s'),
+    use(all(99), { video: onlyText, length: 3, resolution: [[4]] }),
+    use(all(98), { video: [[[[1, 5]]]], length: 3, resolution: [[4]] }),
+  ]],
+  ['Veo 3.1 - Lite', [
+    use(all(10), { video: [[[[1, 6]], [[1, 6, 18, 19]], [[1, 6, 18]]]], most: 3, length: 8, resolution: [[1]] }).with(0, 'veo_3_1_r2v_lite'),
+  ]],
+], []]], plan: 2 };
+
+test('pictures to video use their own prices and reference limits from Flow', () => {
+  const settings = { ...omniSettings, resolution: '360p', length: 3, count: 1 };
+  assert.deepEqual(totalsOf(videoPrices, settings, 'references'), [3]);
+  assert.deepEqual(totalsOf(videoPrices, { ...settings, count: 2 }, 'references'), [6]);
+  assert.deepEqual(totalsOf(videoPrices, { ...settings, resolution: '720p' }, 'references'), [9]);
+  requireRoom(videoPrices, settings, 10);
+  assert.throws(() => requireRoom(videoPrices, settings, 11), /at most 10 references.*not 11/);
+  const veo = { ...omniSettings, model: 'Veo 3.1 - Lite', count: 1 };
+  assert.deepEqual(totalsOf(videoPrices, veo, 'references'), [10]);
+  requireRoom(videoPrices, veo, 3);
+  assert.throws(() => requireRoom(videoPrices, veo, 4), /at most 3 references.*not 4/);
+  // Changed price list: a text price must never stand in for a missing reference price.
+  assert.throws(() => requireRoom({ models, plan: 2 }, omniSettings, 1), /Flow does not take references for Omni 1.2 Flash/);
+  const noLimit = structuredClone(videoPrices);
+  noLimit.models[0][4][0][1][0][9] = null;
+  assert.throws(() => requireRoom(noLimit, settings, 1), /price list in a new way/);
 });
 
 test("takes as many references as Flow's list says for the model", () => {

@@ -520,7 +520,7 @@ export async function readPrices(page: Page): Promise<Prices> {
 
 const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k': 3, '360p': 4 }; // Flow's numbers for a video
 
-/** What a prompt is made of, in the numbers of Flow's price list: 1 is a text, 3 a reference, 5 a first frame. */
+/** Flow's numbers: 1 is text, 3 an image's reference, 5 a first frame, 6 a video's reference. */
 const NEEDS = { text: '1', references: '1,3', frame: '1,5' };
 export type Use = keyof typeof NEEDS;
 
@@ -537,7 +537,7 @@ export function usesOf({ models, plan }: Prices, { type, model, resolution, leng
     const family = models[0][isVideo ? 4 : 5].find(([name]: [string]) => name === model);
     const uses: any[] = family?.[1] ?? [];
     return uses
-      .filter((listed) => listed[isVideo ? 7 : 8]?.[0]?.some(([needs]: [number[]]) => String(needs) === NEEDS[use]))
+      .filter((listed) => listed[isVideo ? 7 : 8]?.[0]?.some(([needs]: [number[]]) => String(needs) === (isVideo && use === 'references' ? '1,6' : NEEDS[use])))
       .filter((use) => !isVideo || ((use[16] ?? 8) === length && use[23]?.[0]?.includes(RESOLUTIONS[resolution!.toLowerCase()])))
       .map((use) => ({ id: use[0], mostReferences: use[9], credits: use[4].find(([id]: [number]) => id === plan)?.[1]?.[0]?.[1] }))
       .filter(({ credits }) => typeof credits === 'number')
