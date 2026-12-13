@@ -331,9 +331,9 @@ const content = [
 ];
 
 test('a first frame is a finished picture of the project, and only a video has one', () => {
-  assert.deepEqual(pictureFor(content, 'd', { type: 'video' }), { title: 'cup', thumbnail: 'thumbnail_of-d' });
+  assert.deepEqual(pictureFor(content, 'd', { type: 'video' }), { id: 'd', title: 'cup', thumbnail: 'thumbnail_of-d' });
   // Flow's search finds only the title exactly as it is, such as with the narrow space in the name of a screenshot
-  assert.deepEqual(pictureFor(content, 'e', { type: 'video' }), { title: 'a  pot\u202f1', thumbnail: 'thumbnail_of-e' });
+  assert.deepEqual(pictureFor(content, 'e', { type: 'video' }), { id: 'e', title: 'a  pot\u202f1', thumbnail: 'thumbnail_of-e' });
   for (const id of ['b', 'c', 'x']) assert.throws(() => pictureFor(content, id, { type: 'video' }), /no finished picture/);
   assert.throws(() => pictureFor(content, 'a', { type: 'image' }), /Only a video/);
 });

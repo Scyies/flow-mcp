@@ -8,7 +8,8 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { onlyGet, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings, type Use } from './quote.ts';
+import { inFlow, orderOf, partsOf, type FlowPart, type Part } from './prompt.ts';
+import { onlyGet, pickPicture, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Picture, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -33,7 +34,10 @@ export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, 
     // Wrong arguments are an error at once, before the wait for the tab. A used key is checked against its record instead
     const known = readGeneration(cfg, args.key);
     if (known) requireSame(known, askedOf(args));
-    else requireComposable(args);
+    else {
+      requireComposable(args);
+      partsOf(args.prompt, args.references?.length ?? 0);
+    }
     return await turn(() => generate(cfg, args, signal));
   } catch (err) {
     const known = readGeneration(cfg, args.key);
@@ -63,11 +67,11 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
             throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
         const total = quoted.quote.total_credits;
         if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-        const credits = await release(tab.page);
+        const parts = partsOf(prompt, references?.length ?? 0);
+        const credits = await compose(tab, parts, quoted.pictures, signal);
         if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
-        // A person can click in the window too. So the guard and the record are there before the prompt is
+        // A person can click in the window too. So the page lets a start out only when the record is there (see click)
         const job = randomUUID().toUpperCase(); // as Flow's page writes its own
-        await arm(tab.page, job, asked, quoted);
         const clicked: Generation = {
           key,
           job,
@@ -80,7 +84,7 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
         };
         addGeneration(cfg, clicked);
         mine = clicked;
-        const outcome = await click(tab, prompt, signal);
+        const outcome = await click(tab, armedFor(job, asked, parts, quoted), signal);
         if (outcome.state === 'stopped') {
           dropGeneration(cfg, key);
           mine = undefined;
@@ -150,27 +154,104 @@ async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
   );
 }
 
-async function typePrompt(page: Page, prompt: string): Promise<void> {
+/**
+ * All that can fail or take long before the click. Nothing can start a generation meanwhile, whoever clicks, and the key
+ * has no record yet. So an error leaves the key free. Gives the balance.
+ */
+async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal: AbortSignal): Promise<number> {
+  const { page } = tab;
+  try {
+    await hold(page);
+    await typePrompt(tab, parts, pictures, signal);
+    const credits = await release(page);
+    await requireClickable(tab, signal);
+    return credits;
+  } catch (err) {
+    if (page.isClosed()) throw err;
+    // A person who clicked in the window can be why the rest went wrong
+    const reason = (await page.evaluate(whyNotHeld).catch(() => null)) ?? (err as Error).message.split('\n')[0];
+    throw new Error(`${reason}. Nothing was started, and the key can be used again`);
+  }
+}
+
+/** An error when the client gave up, or when the time before the tab's limit is too short for a click. */
+function requireTime({ left }: Pick<FlowTab, 'left'>, signal: AbortSignal): void {
+  if (signal.aborted) throw new Error(ABORTED);
+  if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
+}
+
+/** Types the prompt, with a mention of a picture for each pointer. `claim` checks all of it in the request. */
+async function typePrompt(tab: Pick<FlowTab, 'page' | 'labels' | 'left'>, parts: Part[], pictures: Picture[], signal: AbortSignal): Promise<void> {
+  const { page, labels } = tab;
   await page.keyboard.press('Escape'); // closes the popup with the settings
   const box = page.locator('flow-prompt-box [role=textbox]');
   await (await shown(box, 'the prompt box', THIS_FILE)).click({ timeout: 10_000 });
-  await page.keyboard.insertText(prompt); // in one piece: Enter would start the generation
+  for (const [i, part] of parts.entries()) {
+    requireTime(tab, signal);
+    // After a text with line breaks, the caret is not at its end
+    if (i > 0)
+      await box.evaluate((box: HTMLElement) => {
+        box.focus();
+        getSelection()!.selectAllChildren(box);
+        getSelection()!.collapseToEnd();
+      });
+    if (typeof part === 'string') {
+      await page.keyboard.insertText(part); // in one piece: Enter would start the generation
+      continue;
+    }
+    // Flow opens its picker only for an @ that is typed after a space or at the start of a line
+    const before = parts[i - 1];
+    if (typeof before === 'string' && !/[ \n]$/.test(before)) await page.keyboard.insertText(' ');
+    await page.keyboard.type('@');
+    const { id, title } = pictures[part];
+    await pickPicture(page, labels, pictures[part]);
+    const earlier = parts.slice(0, i).filter((other) => other === part).length;
+    await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
+  }
 }
 
 /**
- * Takes away the routes that let only a GET leave the page while the composer was set, and reads the balance. The page
- * holds back every generation from before that, so nothing can start one until `arm` lets one out, or until the page
- * loads again after an error.
+ * From here on no generation can leave the page, until `click` lets one out, or until the page loads again. That holds
+ * when this server ends too. A start that is tried meanwhile ends the call: it can have changed the composer.
+ */
+export const hold = (page: Page) => page.evaluate(() => void ((window as any).flowGeneration = { state: 'held' }));
+
+/** Runs in the page. Null while the page holds every generation back, and none was tried. */
+const whyNotHeld = (): string | null => {
+  const guard = (window as any).flowGeneration as Guard | undefined;
+  return guard?.state === 'held' ? null : (guard?.reason ?? 'The page was loaded again during the call');
+};
+
+/**
+ * Takes away the routes that let only a GET leave the page while the composer was set and the prompt typed, and reads the
+ * balance. From then on only what the page itself holds back is stopped, so first it looks whether it does.
  */
 export async function release(page: Page): Promise<number> {
-  const held: Guard = { state: 'stopped', reason: 'No generation is armed yet' };
-  await page.evaluate((held) => void ((window as any).flowGeneration = held), held);
+  const problem = await page.evaluate(whyNotHeld);
+  if (problem) throw new Error(problem);
   await page.unroute('**/*', onlyGet);
   return readCredits(page);
 }
 
+/** The last checks before the record of the key is written. */
+export async function requireClickable(tab: Pick<FlowTab, 'page' | 'labels' | 'account' | 'left'>, signal: AbortSignal): Promise<void> {
+  const name = tab.labels.composer.generate;
+  const button = buttonIn(tab);
+  await shown(button, `the button "${name}"`);
+  // Waits until it can be clicked, and doesn't click
+  await button.click({ trial: true, timeout: CLICK_MS }).catch(() => {
+    throw new Error(`The button "${name}" is there, but can't be clicked`);
+  });
+  // The user can switch the account in the window at any time
+  if ((await readAccount(tab.page)) !== tab.account) throw new Error("The window's account changed during the call");
+  requireTime(tab, signal);
+}
+
+const buttonIn = ({ page, labels }: Pick<FlowTab, 'page' | 'labels'>) =>
+  page.locator('flow-prompt-box').getByRole('button', { name: labels.composer.generate, exact: true });
+
 /** What the page's watcher holds: a generation that may leave, or a hold before one is armed. */
-type Guard = Armed | { state: 'stopped'; reason: string };
+type Guard = Armed | { state: 'held' | 'stopped'; reason?: string };
 
 /** The one generation that may leave the page, and what became of its request. */
 type Armed = {
@@ -179,12 +260,12 @@ type Armed = {
   procedure: string;
   type: Settings['type'];
   project: string;
-  prompt: string;
+  prompt: FlowPart[];
   count: number;
   models: string[];
   /** The media id of the picture that a video begins with. */
   frame?: string;
-  /** The media ids of the reference pictures, in order. */
+  /** The media ids of the reference pictures, in the order that Flow sends them. */
   references?: string[];
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
   ratio?: number;
@@ -194,14 +275,14 @@ type Armed = {
   answer?: string;
 };
 
-/** From here on the page lets this one generation out. */
-async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame, references }: Asked, { quote, prices }: Quoted): Promise<void> {
+/** The generation that was asked for and quoted, as `click` lets it out. */
+function armedFor(id: string, { type, project, count, start_frame: frame, references }: Asked, parts: Part[], { quote, prices, pictures }: Quoted): Armed {
   const use = useOf(type, { start_frame: frame, references });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
-  const armed: Armed = { id, use, procedure: START[use], type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
-  await page.evaluate((armed) => void ((window as any).flowGeneration = armed), armed);
+  const order = references && orderOf(references, parts);
+  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, pictures), count, models, ...numbers, state: 'ready' };
 }
 
 /**
@@ -221,13 +302,14 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
     if (address.origin !== location.origin || request.method === 'GET' || asked.every((name) => harmless.includes(name))) return send(request);
     let claimed: string;
     try {
+      if (armed.state === 'held') throw new Error(`Flow's page wanted to send ${asked} before the server's click. Either someone used the window, or Flow's page does that by itself. If this happens every time, correct HARMLESS in src/generate.ts`);
       if (!('procedure' in armed)) throw new Error(armed.reason);
       if (String(asked) !== armed.procedure) throw new Error(`Flow's page wanted to send ${asked}, which the server does not know. If this happens every time, correct START or HARMLESS in src/generate.ts`);
       if (armed.state !== 'ready') throw new Error('Flow tried to start a second generation');
       claimed = claim(await request.clone().text(), armed);
       if (armed.state !== 'ready') throw new Error('Flow tried to start a second generation');
     } catch (err) {
-      if (armed.state === 'ready') Object.assign(armed, { state: 'stopped', reason: (err as Error).message });
+      if (armed.state === 'ready' || armed.state === 'held') Object.assign(armed, { state: 'stopped', reason: (err as Error).message });
       throw err;
     }
     armed.state = 'sent';
@@ -266,9 +348,28 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
   must(calls[0][0][0] === procedure, 'another procedure');
   must(!isReferencedVideo || request.length === 3, `${request.length} fields, not 3`);
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
+  // The texts of a prompt and the mentions between them: a text, a mention, a text and so on. A second text in a row counts as a mention
+  const split = (parts: any[]) => {
+    const texts = [''];
+    const mentions: unknown[] = [];
+    const isText = (part: any) => part?.length === 1 && typeof part[0] === 'string';
+    for (const [i, part] of parts.entries())
+      if (isText(part) && !isText(parts[i - 1])) texts[mentions.length] = part[0];
+      else texts[mentions.push(part)] = '';
+    return { texts, mentions };
+  };
+  const asked = split(prompt);
+  // Flow puts a space after a mention, and the server one before it where Flow needs that. Nothing else may differ
+  const fits = (text: string, i: number) => {
+    const [before, after] = [i > 0, i < asked.mentions.length].map((isNextToMention) => (isNextToMention ? ['', ' '] : ['']));
+    return before.some((space) => after.some((other) => text === space + asked.texts[i] + other));
+  };
   for (const output of outputs) {
-    const text = [[[prompt]]];
-    must(same(isImage ? output[8] : output[0], isImage ? text : [null, null, text]), 'another prompt, or something attached to it');
+    const text = isImage ? output[8] : output[0];
+    const parts = (isImage ? text : text?.[2])?.[0];
+    must(Array.isArray(parts) && same(text, isImage ? [parts] : [null, null, [parts]]), 'another prompt, or something attached to it');
+    const { texts, mentions } = split(parts);
+    must(same(mentions, asked.mentions) && texts.every(fits), 'another prompt, or something attached to it');
     must(!isImage || [0, 1, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
     const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
@@ -313,11 +414,12 @@ const NO_REQUEST = "The server saw no request of Flow's page after the click";
 const ABORTED = 'The call or the session ended before the click';
 
 /**
- * Types the prompt, clicks once, and waits for Flow's answer, never past the tab's time limit. After the click `signal`
- * changes nothing. `stopped` only when the page has sent nothing, and can't any more. When the page answered at the end,
- * the steps after the click get the tab's whole time again.
+ * Lets this one generation out, clicks once, and waits for Flow's answer, never past the tab's time limit. The key has its
+ * record by now. After the click `signal` changes nothing. `stopped` only when the page has sent nothing, and can't any
+ * more. When the page answered at the end, the steps after the click get the tab's whole time again.
  */
-export async function click({ page, labels, account, left, extend }: Pick<FlowTab, 'page' | 'labels' | 'account' | 'left' | 'extend'>, prompt: string, signal: AbortSignal): Promise<Outcome> {
+export async function click(tab: Pick<FlowTab, 'page' | 'labels' | 'left' | 'extend'>, armed: Armed, signal: AbortSignal): Promise<Outcome> {
+  const { page, left, extend } = tab;
   const look = () => page.evaluate(() => (window as any).flowGeneration as Armed);
   /** From here on the page lets nothing out, unless the request has left already. `changed` says whether this call stopped it. */
   const stop = (reason: string) =>
@@ -327,32 +429,18 @@ export async function click({ page, labels, account, left, extend }: Pick<FlowTa
       if (changed) Object.assign(armed, { state: 'stopped', reason });
       return { state: armed.state, changed };
     }, reason);
-  const onEnd = () => void stop(ABORTED).catch(() => {});
-  signal.addEventListener('abort', onEnd);
-  const name = labels.composer.generate;
-  const button = page.locator('flow-prompt-box').getByRole('button', { name, exact: true });
   const settled = (outcome: Outcome) => (extend(), outcome);
   try {
-    try {
-      await typePrompt(page, prompt);
-      await shown(button, `the button "${name}"`);
-      // Waits until it can be clicked, and doesn't click
-      await button.click({ trial: true, timeout: CLICK_MS }).catch(() => {
-        throw new Error(`The button "${name}" is there, but can't be clicked`);
-      });
-      // The user can switch the account in the window at any time
-      if ((await readAccount(page)) !== account) throw new Error("The window's account changed during the call");
-      if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
-      if (signal.aborted) await stop(ABORTED); // it can have ended before this listened
-    } catch (err) {
-      // A person can have clicked in the window meanwhile. The page knows
-      const [reason] = (err as Error).message.split('\n');
-      if ((await stop(reason)).state === 'stopped') return settled({ state: 'stopped', reason });
-    }
-    // After the click, an abort must not drop the key: Flow may already have the request
-    signal.removeEventListener('abort', onEnd);
+    // In one step in the page, so no start slips in between. One that came too early can have changed the prompt
+    const isArmed = await page.evaluate((armed) => {
+      const isHeld = (window as any).flowGeneration?.state === 'held';
+      if (isHeld) (window as any).flowGeneration = armed;
+      return isHeld;
+    }, armed);
+    if (!isArmed) return settled({ state: 'stopped', reason: (await page.evaluate(whyNotHeld))! });
     if (signal.aborted) await stop(ABORTED);
-    if ((await look()).state === 'ready') await button.click({ timeout: CLICK_MS }).catch(() => {}); // it can have clicked all the same: the page knows better
+    // A person can have clicked in the window meanwhile, or the click can fail and have worked all the same. The page knows
+    if ((await look()).state === 'ready') await buttonIn(tab).click({ timeout: CLICK_MS }).catch(() => {});
     const isWaiting = ({ state }: Armed) => state === 'ready' || state === 'sent';
     const wait = Math.min(ANSWER_MS, left() - END_MS);
     for (const deadline = Date.now() + wait; isWaiting(await look()) && Date.now() < deadline; ) await sleep(100);
@@ -363,8 +451,6 @@ export async function click({ page, labels, account, left, extend }: Pick<FlowTa
     return settled(answer === undefined ? { state: 'clicked' } : outcomeOf(answer, procedure));
   } catch {
     return { state: 'clicked' }; // the page is gone, and nobody can tell what left it
-  } finally {
-    signal.removeEventListener('abort', onEnd);
   }
 }
 

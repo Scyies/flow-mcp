@@ -57,8 +57,8 @@ function requireAttachable({ type }: Wanted, { start_frame, references }: Attach
   if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
 }
 
-/** The quote for the settings that the composer shows, with Flow's price list that it was checked against. */
-export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices };
+/** The quote for the settings that the composer shows, with Flow's price list that it was checked against, and the references that are attached. */
+export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices; pictures: Picture[] };
 
 /**
  * Sets the composer, quotes it, does `work` with it, and leaves it as it was: meanwhile Flow can't save the settings, and
@@ -109,7 +109,7 @@ export async function withComposer<T extends object>(
           .then(() => frame && attach(page, labels, frame))
           .then(() => pictures && attachReferences(page, labels, pictures, prices))
           .then(() => readQuote(page, labels, wanted, prices, { start_frame, references }))
-          .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices })) }))
+          .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices, pictures: pictures ?? [] })) }))
           .catch(async (err) => {
             if (page.isClosed()) throw err; // then the error says why it closed
             await screenshot(); // before the page loads again
@@ -136,7 +136,7 @@ export async function withComposer<T extends object>(
   }
 }
 
-type Picture = { title: string; thumbnail: string };
+export type Picture = { id: string; title: string; thumbnail: string };
 
 /** The picture that a video begins with, as Flow's picker shows it. */
 export function pictureFor(content: unknown, id: string, wanted: Wanted): Picture {
@@ -155,14 +155,14 @@ export function referencesFor(content: unknown, ids: string[], wanted: Wanted): 
 function pictureIn(content: unknown, id: string): Picture {
   const picture = itemsOf(content).find(({ media_id, type, state }) => media_id === id && type === 'image' && state === 'success');
   if (!picture) throw new Error(`The project has no finished picture with the media id ${JSON.stringify(id)}. flow_assets lists them, and flow_upload adds one`);
-  return { title: picture.title, thumbnail: thumbnailOf(content, id) };
+  return { id, title: picture.title, thumbnail: thumbnailOf(content, id) };
 }
 
 /**
- * Attaches the picture from Flow's open picker, which closes then. A row of its list has no id. Its title can be that of
+ * Takes the picture from Flow's open picker, which closes then. The picker attaches it, or mentions it after an @ in the prompt. A row of its list has no id. Its title can be that of
  * many pictures, and the outputs of one click are in no certain order. Only the address of the thumbnail belongs to one picture.
  */
-async function pickPicture(page: Page, { composer }: Labels, { title, thumbnail }: Picture): Promise<void> {
+export async function pickPicture(page: Page, { composer }: Labels, { title, thumbnail }: Picture): Promise<void> {
   const picker = page.locator('flow-add-menu-popover-content');
   await (await shown(picker.locator('input[type=text]'), 'the search for a picture', THIS_FILE)).fill(title, { timeout: 10_000 });
   const list = await shown(picker.locator('cdk-virtual-scroll-viewport'), 'the list of pictures', THIS_FILE);

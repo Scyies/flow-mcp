@@ -6,14 +6,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, click, flowGenerate, outcomeOf, release, watchGenerations, type GenerateArgs } from '../src/generate.ts';
+import { claim, click, flowGenerate, hold, outcomeOf, release, requireClickable, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
+import { inFlow, orderOf, partsOf, type FlowPart } from '../src/prompt.ts';
 import type { Call } from '../src/tab-lock.ts';
 
 const project = '123e4567-e89b-12d3-a456-426614174000';
 const id = '123E4567-E89B-42D3-A456-426614174004';
 const own = '123E4567-E89B-42D3-A456-426614174005';
 const prompt = 'First line\n"quoted" \\ é 🍌 ';
+const asText: FlowPart[] = [[prompt]];
 const where = [null, 22, null, null, null, project, null, null, null, null, ['token', 1]];
 const image = (text: unknown = [[[prompt]]], model = 'BELUGA'): unknown[] => [null, null, null, 5195, 1, model, null, where, text, null, null, null, 'A', 'B', 3, null, null, 2];
 const video = (text: unknown = [null, null, [[[prompt]]]], model = 'veo_lite'): unknown[] => [text, model, 2, null, [null, null, null, null, 'A', 'B']];
@@ -25,11 +27,11 @@ const sent = (text: string) => JSON.parse(JSON.parse(new URLSearchParams(text).g
 // Real, from 2026-12-12: the picture, and its crop
 const framed = (media: unknown = own, last: unknown = null): unknown[] => [[null, null, [[[prompt]]]], 'veo_i2v_lite', 1, null, [null, media, last, null, null, [null, null, 1, 1]], [null, null, null, null, 'A', 'B']];
 const framedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'eb1hJf');
-const aFramedVideo = { id, use: 'videoFromFrame' as const, procedure: 'eb1hJf', type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'], frame: own };
+const aFramedVideo = { id, use: 'videoFromFrame' as const, procedure: 'eb1hJf', type: 'video' as const, project, prompt: asText, count: 1, models: ['veo_i2v_lite'], frame: own };
 
-const anImage = { id, use: 'image' as const, procedure: 'Z9cAtf', type: 'image' as const, project, prompt, count: 1, models: ['BELUGA'] };
-const aVideoLike = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt, count: 1, models: ['veo_i2v_lite'] };
-const aVideo = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt, count: 1, models: ['veo_lite'] };
+const anImage = { id, use: 'image' as const, procedure: 'Z9cAtf', type: 'image' as const, project, prompt: asText, count: 1, models: ['BELUGA'] };
+const aVideoLike = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt: asText, count: 1, models: ['veo_i2v_lite'] };
+const aVideo = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt: asText, count: 1, models: ['veo_lite'] };
 
 test('lets the generation out that was asked for, with our id and nothing else changed', () => {
   assert.deepEqual(sent(claim(images(image()), anImage)), [[image()], null, where, [id]]);
@@ -116,6 +118,87 @@ test('stops pictures to video with a voice or anything else next to its three fi
   const outputs = [referencedVideo(own, id, project)];
   for (const request of [[outputs, where, [['charon']], [own, 2]], [outputs, where, null, [own, 2]]])
     assert.throws(() => claim(body(request, 'MZZa6b'), aReferencedVideo), /4 fields, not 3/);
+});
+
+// Real, from 2026-12-13, with other ids and titles: 10-paid-mention, 19-mention-order (o1, o3, o4) and 02-mentions (p1, p3)
+const titled = [{ id: own, title: 'cup 1.jpg' }, { id, title: 'bag 2.jpg' }, { id: project, title: 'hat 3.jpg' }].map((picture) => ({ ...picture, thumbnail: 'x' }));
+const [cup, bag, hat] = titled.map(({ id, title }) => [null, [[id, title]]]);
+const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), titled), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length)) });
+const mentionedVideo = (parts: unknown[], ...pictures: string[]) => referencedVideos(referencedVideo(...pictures).with(0, [null, null, [parts]]));
+const mentionedImage = (parts: unknown[], ...pictures: string[]) => images(withPictures(...pictures).with(8, [parts]));
+const anImageOfThree = { ...anImage, use: 'imageFromReferences' as const };
+
+test('splits a prompt at its pointers, and leaves one without any as it is', () => {
+  assert.deepEqual(partsOf('Show {{2}} and {{1}}', 2), ['Show ', 1, ' and ', 0]);
+  assert.deepEqual(partsOf('{{1}}{{10}}{{1}}', 10), [0, 9, 0]);
+  // Compact JSON ends with two braces, so only {{ begins a pointer
+  for (const text of [prompt, 'one {1} @cup\n', '{"light":{"from":"left"}}', '1}} and }}']) assert.deepEqual(partsOf(text, 0), [text]);
+  assert.deepEqual(partsOf('{"who":{"is":"{{1}}"}}', 1), ['{"who":{"is":"', 0, '"}}']);
+});
+
+for (const [text, count, problem] of [
+  ['{{0}}', 3, /\{\{0\}\}/],
+  ['{{01}}', 3, /\{\{01\}\}/],
+  ['{{ 1 }}', 3, /\{\{ 1 \}\}/],
+  ['{{4}}', 3, /\{\{4\}\}.*references has 3/],
+  ['{{bottle}}', 3, /\{\{bottle\}\}/],
+  ['{{}}', 3, /\{\{\}\}/],
+  ['{{{1}}}', 3, /\{\{\{1\}\}/],
+  ['{{1}}', 0, /\{\{1\}\}.*no references/],
+  ['{{cup}}', 0, /\{\{cup\}\}/],
+  ['the {{1 and', 3, /\{\{1 and.*without \}\}/],
+  ['the {{1 and {{2}}', 3, /\{\{1 and \{\{2\}\}/],
+  ['{{1}} and {{', 3, /without \}\}/],
+] as const)
+  test(`${JSON.stringify(text)} with ${count} references is an error`, () => {
+    assert.throws(() => partsOf(text, count), problem);
+  });
+
+test('a mention moves its picture to the end: first those without a pointer, then the others by their last one', () => {
+  const order = (text: string) => orderOf(['a', 'b', 'c'], partsOf(text, 3)).join('');
+  assert.deepEqual(['x', '{{2}} {{1}}', '{{1}} {{3}} {{1}}', '{{3}}', '{{1}}{{2}}{{3}}'].map(order), ['abc', 'cba', 'bca', 'abc', 'abc']);
+});
+
+test('lets a prompt with mentions out, with at most a space more next to each', () => {
+  // o1 and o3: Flow puts a space after a mention, also at the end
+  const reversed = pointed('Show {{2}} and {{1}} and ');
+  const parts = [['Show '], bag, ['  and '], cup, ['  and ']];
+  claim(mentionedVideo(parts, project, id, own), { ...aReferencedVideo, ...reversed });
+  claim(mentionedImage(parts, project, id, own), { ...anImageOfThree, ...reversed });
+  // o4: one picture twice
+  claim(mentionedVideo([['Show '], cup, ['  and '], hat, ['  and '], cup, ['  and ']], id, project, own), { ...aReferencedVideo, ...pointed('Show {{1}} and {{3}} and {{1}} and ') });
+  // Next to each other, and with nothing else. The server puts a space before one that follows a letter
+  claim(mentionedVideo([cup, [' '], bag, [' ']], project, own, id), { ...aReferencedVideo, ...pointed('{{1}}{{2}}') });
+  claim(mentionedVideo([['a '], cup, [" 's lid"]], id, project, own), { ...aReferencedVideo, ...pointed("a{{1}}'s lid") });
+});
+
+const twoPointers = pointed('Show {{2}} and {{1}} now');
+const rightParts: unknown[] = [['Show '], bag, ['  and '], cup, ['  now']];
+for (const [name, parts, pictures] of [
+  ['a part missing', rightParts.slice(0, 4), [project, id, own]],
+  ['the parts in another order', [['Show '], cup, ['  and '], bag, ['  now']], [project, id, own]],
+  ['a mention of another picture', [['Show '], hat, ['  and '], cup, ['  now']], [project, id, own]],
+  ['a mention under another title', rightParts.with(1, [null, [[id, 'other.jpg']]]), [project, id, own]],
+  ['a mention that nobody asked for', [...rightParts, hat], [project, id, own]],
+  ['a voice as a mention', rightParts.with(1, [null, [null, ['charon', 'Charon']]]), [project, id, own]],
+  ['a mention as text', [['Show bag 2.jpg  and '], cup, ['  now']], [project, id, own]],
+  ['a title as more text', rightParts.with(0, ['Show the ']), [project, id, own]],
+  ['two spaces more', rightParts.with(4, ['   now']), [project, id, own]],
+  ['a space more away from a mention', rightParts.with(4, ['  now ']), [project, id, own]],
+  ['a text in two parts', [['Sh'], ['ow '], ...rightParts.slice(1)], [project, id, own]],
+  ['the pictures as they were attached', rightParts, [own, id, project]],
+  ['the pictures by their first pointers', rightParts, [project, own, id]],
+] as [string, unknown[], string[]][])
+  test(`stops a prompt with ${name}`, () => {
+    claim(mentionedVideo(rightParts, project, id, own), { ...aReferencedVideo, ...twoPointers });
+    const problem = parts === rightParts ? /the pictures/ : /another prompt/;
+    assert.throws(() => claim(mentionedVideo(parts, ...pictures), { ...aReferencedVideo, ...twoPointers }), problem);
+    assert.throws(() => claim(mentionedImage(parts, ...pictures), { ...anImageOfThree, ...twoPointers }), problem);
+  });
+
+test('stops a mention in a prompt without pointers', () => {
+  assert.throws(() => claim(mentionedVideo([[prompt], cup], own, id, project), aReferencedVideo), /another prompt/);
+  assert.throws(() => claim(mentionedVideo([[`${prompt} `]], own, id, project), aReferencedVideo), /another prompt/);
 });
 
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
@@ -342,6 +425,16 @@ test('the same references with a used key are no difference, and in another orde
   dropGeneration(cfg, generation.key);
 });
 
+test('a used key with another pointer is an error that says that the prompt differs', async () => {
+  const two = { ...generation.asked, references: [own, id], prompt: 'the {{1}}' };
+  addGeneration(cfg, { ...generation, asked: two });
+  const { resolution, length, ...asked } = two;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn: Call['turn'] = () => assert.fail('waited for the tab');
+  await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'the {{2}}' }, { turn, signal }), /another generation: prompt was "the \{\{1\}\}"\. /);
+  dropGeneration(cfg, generation.key);
+});
+
 test('a used key is an error that names the earlier click, also when the tab never came free', async () => {
   const { resolution, length, ...asked } = generation.asked;
   const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
@@ -362,6 +455,8 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
     [{ type: 'video' as const, start_frame: id, references: [own] }, /start_frame.*references.*Leave.*out/],
     [{ references: [own, own] }, /twice/],
     [{ length: 8 }, /An image has no length/],
+    [{ prompt: 'the {{1}}' }, /\{\{1\}\}.*no references/],
+    [{ prompt: 'the {{2}}', references: [own] }, /\{\{2\}\}.*references has 1 item\./],
   ] as [Partial<GenerateArgs>, RegExp][])
     await assert.rejects(flowGenerate(cfg, { ...fresh, ...wrong }, { turn, signal }), problem, JSON.stringify(wrong));
   // A used key that asks for something else is one too
@@ -412,34 +507,83 @@ function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, 
     evaluateAll: async () => ['Google Account: One (one@example.com)'],
   };
   const page = {
-    evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, args)),
+    evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, structuredClone(args))), // the page gets a copy
     unroute: async () => void (await unroute(send)),
     keyboard: { press: async () => {}, insertText: async () => {} },
     locator: () => locator,
   };
   let extended = 0;
   const tab = { page, labels: { composer: { generate: 'Gerar' } }, account: 'one@example.com', left, extend: () => void extended++ } as never;
-  const arm = () => void (window.flowGeneration = { ...anImage, state: 'ready' });
-  return { tab, page: page as never, window, sent, send, arm, extended: () => extended, media };
+  return { tab, page: page as never, window, sent, send, extended: () => extended, media };
 }
 
 test('from the moment the routes go until a generation is armed, the page lets none out, and the balance leaves', async () => {
   let person: Promise<unknown> | undefined;
   const { page, sent, send } = flowTab({ unroute: (send) => void (person = send(images(image([[['mine']]])))) });
+  await hold(page);
   assert.equal(await release(page), 845);
-  await assert.rejects(person!, /No generation is armed yet/);
+  await assert.rejects(person!, /Z9cAtf before the server's click/);
   // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
-  await assert.rejects(send(), /No generation is armed yet/);
+  await assert.rejects(send(), /before the server's click/);
   assert.deepEqual(sent, ['nzlxg']);
+});
+
+test('a start while the prompt is typed is stopped, and the routes stay', async () => {
+  let unrouted = 0;
+  const { page, sent, send } = flowTab({ unroute: () => unrouted++ });
+  await hold(page);
+  await assert.rejects(send(), /before the server's click/);
+  await assert.rejects(release(page), /Z9cAtf before the server's click/);
+  assert.deepEqual([unrouted, sent], [0, []]);
+});
+
+test('when the page was loaded again, nothing holds it any more, so the routes stay', async () => {
+  let unrouted = 0;
+  const { page, window } = flowTab({ unroute: () => unrouted++ });
+  await hold(page);
+  delete window.flowGeneration;
+  await assert.rejects(release(page), /loaded again/);
+  assert.equal(unrouted, 0);
+});
+
+const armed = { ...anImage, state: 'ready' as const };
+test('a start between the prompt and the record is stopped, and then the server does not click', async () => {
+  let clicks = 0;
+  const { tab, page, sent, send } = flowTab({ clicked: () => clicks++ });
+  await hold(page);
+  await release(page);
+  await assert.rejects(send(), /before the server's click/); // with the very prompt that was asked for
+  const outcome = await click(tab, armed, signal);
+  assert.equal(outcome.state, 'stopped');
+  assert.match((outcome as { reason: string }).reason, /Z9cAtf before the server's click/);
+  await assert.rejects(send());
+  assert.deepEqual([clicks, sent], [0, ['nzlxg']]);
+});
+
+test('a page that was loaded again is not armed, and gets no click', async () => {
+  let clicks = 0;
+  const { tab, window } = flowTab({ clicked: () => clicks++ });
+  const outcome = await click(tab, armed, signal);
+  assert.equal(outcome.state, 'stopped');
+  assert.deepEqual([clicks, window.flowGeneration], [0, undefined]);
+});
+
+test('a call that ended before the click starts nothing', async () => {
+  let clicks = 0;
+  const { tab, page, window } = flowTab({ clicked: () => clicks++ });
+  await hold(page);
+  assert.deepEqual(await click(tab, armed, AbortSignal.abort()), { state: 'stopped', reason: 'The call or the session ended before the click' });
+  assert.deepEqual([clicks, window.flowGeneration.state], [0, 'stopped']);
 });
 
 const NO_REQUEST = "The server saw no request of Flow's page after the click";
 
 /** Runs `click` on a clock that the test moves on by 100 ms at a time. Gives its outcome and how long it took. */
 async function clickOn(t: TestContext, tab: never, signal = new AbortController().signal) {
+  await hold((tab as { page: never }).page);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   let outcome: any;
-  void click(tab, prompt, signal).then((settled) => (outcome = settled));
+  void click(tab, armed, signal).then((settled) => (outcome = settled));
   while (!outcome) {
     await new Promise(setImmediate);
     t.mock.timers.tick(100);
@@ -448,8 +592,7 @@ async function clickOn(t: TestContext, tab: never, signal = new AbortController(
 }
 
 test("a click whose request Flow answers is submitted, and the steps after it get the turn's whole time again", async (t) => {
-  const { tab, arm, media, extended } = flowTab({ clicked: (send) => void send() });
-  arm();
+  const { tab, media, extended } = flowTab({ clicked: (send) => void send() });
   const { outcome, took } = await clickOn(t, tab);
   assert.deepEqual(outcome, { state: 'submitted', media_ids: [media] });
   assert.ok(took < 1_000, `took ${took} ms`);
@@ -457,8 +600,7 @@ test("a click whose request Flow answers is submitted, and the steps after it ge
 });
 
 test('when no request leaves the page after the click, none can leave after the server gives up', async (t) => {
-  const { tab, window, sent, send, arm, extended } = flowTab();
-  arm();
+  const { tab, window, sent, send, extended } = flowTab();
   const { outcome, took } = await clickOn(t, tab);
   // Flow may have sent it in another way, so the key stays used
   assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
@@ -475,14 +617,12 @@ test('a request that leaves just as the server gives up is what the click did', 
     await send();
     await new Promise(setImmediate); // Flow's answer comes in
   };
-  const { tab, arm, media } = flowTab({ evaluating });
-  arm();
+  const { tab, media } = flowTab({ evaluating });
   assert.deepEqual((await clickOn(t, tab)).outcome, { state: 'submitted', media_ids: [media] });
 });
 
 test('the wait for Flow\'s answer ends before the time limit of the call closes the browser', async (t) => {
-  const { tab, window, arm, extended } = flowTab({ left: () => 12_000 - Date.now() });
-  arm();
+  const { tab, window, extended } = flowTab({ left: () => 12_000 - Date.now() });
   const { outcome, took } = await clickOn(t, tab);
   assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
   assert.ok(12_000 - took >= 1_500, `took ${took} ms of the 12 s that were left`);
@@ -490,21 +630,18 @@ test('the wait for Flow\'s answer ends before the time limit of the call closes 
   assert.equal(extended(), 1);
 });
 
-test('with too little time left to see what a click does, there is no click, and the key can be used again', async (t) => {
+test('with too little time left to see what a click does, or after the client gave up, there is an error before the record', async () => {
   let clicks = 0;
-  const { tab, window, arm } = flowTab({ left: () => 9_000, clicked: () => clicks++ });
-  arm();
-  const { outcome } = await clickOn(t, tab);
-  assert.equal(outcome.state, 'stopped');
-  assert.match(outcome.reason, /time/);
+  const { tab } = flowTab({ clicked: () => clicks++ });
+  await requireClickable(tab, signal);
+  await assert.rejects(requireClickable(tab, AbortSignal.abort()), /ended before the click/);
+  await assert.rejects(requireClickable(flowTab({ left: () => 9_000, clicked: () => clicks++ }).tab, signal), /Too little of the call's time/);
   assert.equal(clicks, 0);
-  assert.equal(window.flowGeneration.state, 'stopped');
 });
 
 test('an abort after the click does not drop the key', async (t) => {
   const client = new AbortController();
-  const { tab, window, arm } = flowTab({ clicked: () => client.abort() });
-  arm();
+  const { tab, window } = flowTab({ clicked: () => client.abort() });
   const { outcome } = await clickOn(t, tab, client.signal);
   assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
   assert.equal(window.flowGeneration.state, 'stopped');
@@ -515,8 +652,7 @@ test('a refusal from claim just as the wait ends keeps its own reason', async (t
     if (args !== NO_REQUEST) return;
     await send(images(image([[['wrong prompt']]]))).catch(() => {});
   };
-  const { tab, arm } = flowTab({ evaluating });
-  arm();
+  const { tab } = flowTab({ evaluating });
   const { outcome } = await clickOn(t, tab);
   assert.equal(outcome.state, 'stopped');
   assert.match(outcome.reason, /another prompt/);
