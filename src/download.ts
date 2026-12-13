@@ -196,7 +196,10 @@ export async function saveOriginal({ link, bytes, type, title, id }: Original, {
       giveName(part, path, overwrite);
       return { path, ...measured };
     } catch (err) {
-      rmSync(part, { force: true, maxRetries: 5 }); // Windows can still hold the file a moment after a failed write
+      // Windows can still hold the file a moment after a failed write: a part file left behind must not hide the error, nor a cancel
+      try {
+        rmSync(part, { force: true });
+      } catch {}
       signal.throwIfAborted();
       const { code, message } = err as NodeJS.ErrnoException;
       throw new Error(`The ${type} was not saved: ${code === 'ECONNRESET' ? 'the connection broke off halfway' : message}`);
