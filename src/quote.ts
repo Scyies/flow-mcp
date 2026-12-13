@@ -560,7 +560,10 @@ export function usesOf({ models, plan }: Prices, { type, model, resolution, leng
 export function requireRoom(prices: Prices, settings: Settings, count: number): void {
   const uses = usesOf(prices, settings, useOf(settings.type, { references: [] }));
   if (!uses.length) {
-    if (usesOf(prices, settings).length) throw new Error(`Flow does not take references for ${settings.model}`);
+    // A model can take them with another length or resolution only
+    const { type, model, resolution, length } = settings;
+    const choice = type === 'image' ? `${model}. Choose another model` : `${model} at ${resolution} with ${length} s. Choose another length, resolution or model`;
+    if (usesOf(prices, settings).length) throw new Error(`Flow does not take references for ${choice}`);
     throw new Error(`Flow's price list has no price for ${settings.model}. ${CHECK}`);
   }
   for (const { mostReferences } of uses) {

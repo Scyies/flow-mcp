@@ -278,6 +278,10 @@ test('pictures to video use their own prices and reference limits from Flow', ()
   assert.throws(() => requireRoom(videoPrices, veo, 4), /at most 3 references.*not 4/);
   // Changed price list: a text price must never stand in for a missing reference price.
   assert.throws(() => requireRoom({ models, plan: 2 }, omniSettings, 1), /Flow does not take references for Omni 1.2 Flash/);
+  // Plan 3, 2026-12-12: Veo has a text price for 4 s too, and takes references only for 8 s. The error must not blame the model
+  const short = structuredClone(videoPrices);
+  short.models[0][4][1][1].push(use(all(5), { video: onlyText, length: 4, resolution: [[1]] }));
+  assert.throws(() => requireRoom(short, { ...veo, length: 4 }, 1), /^Error: Flow does not take references for Veo 3\.1 - Lite at 720p with 4 s\. Choose another length, resolution or model$/);
   const noLimit = structuredClone(videoPrices);
   noLimit.models[0][4][0][1][0][9] = null;
   assert.throws(() => requireRoom(noLimit, settings, 1), /price list in a new way/);
@@ -294,7 +298,7 @@ test("takes as many references as Flow's list says for the model", () => {
   assert.throws(() => requireRoom({ models: unknown, plan: 2 }, settings, 1), /price list in a new way.*src\/quote\.ts/);
   // A model whose uses in the list all lack references: the error comes before any picture is attached
   const textOnly = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: onlyText })]]]]];
-  assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1), /Flow does not take references for 🍌 Nano Banana 3/);
+  assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1), /Flow does not take references for 🍌 Nano Banana 3\. Choose another model$/);
   assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1), /price list has no price for Imagen 9.*src\/quote\.ts/);
 });
 
