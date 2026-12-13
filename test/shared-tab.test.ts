@@ -7,24 +7,30 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const PORT = '9446'; // nothing listens there
 const src = join(import.meta.dirname, '..', 'src');
+const srcUrl = pathToFileURL(src).href; // for scripts: a Windows path is no URL, and its \ would be escapes
 const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith('FLOW_MCP_'));
+
+// At the end, when the processes that the tests kill are gone: Windows deletes no file that a process has open
+const homes: string[] = [];
+process.once('exit', () => homes.forEach((home) => rmSync(home, { recursive: true, maxRetries: 10 })));
 
 function newHome(): Record<string, string> {
   const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
-  after(() => rmSync(home, { recursive: true }));
+  homes.push(home);
   return { ...Object.fromEntries(inherited), FLOW_MCP_HOME: home, FLOW_MCP_CDP_PORT: PORT } as Record<string, string>;
 }
 
 /** A process that has the tab until it is killed, as setup has it while it waits for the sign-in. */
 async function holdTab(env: Record<string, string>): Promise<ChildProcess> {
   const script = `
-    const { loadConfig } = await import('${src}/config.ts');
-    const { withTab } = await import('${src}/tab-lock.ts');
+    const { loadConfig } = await import('${srcUrl}/config.ts');
+    const { withTab } = await import('${srcUrl}/tab-lock.ts');
     await withTab(loadConfig(), 'setup is waiting for the sign-in', () => {
       console.log('has it');
       return new Promise((done) => setTimeout(done, 120_000));
@@ -106,8 +112,8 @@ test('a wait ends before an MCP client gives up, and the error says who has the 
 
 test("the limit doesn't count the time that calls of the same process take", async () => {
   const script = `
-    const { loadConfig } = await import('${src}/config.ts');
-    const { withTab } = await import('${src}/tab-lock.ts');
+    const { loadConfig } = await import('${srcUrl}/config.ts');
+    const { withTab } = await import('${srcUrl}/tab-lock.ts');
     const work = () => new Promise((done) => setTimeout(done, 700));
     const calls = [1, 2, 3, 4].map((n) => withTab(loadConfig(), 'call ' + n, work, { seconds: 1 }));
     console.log((await Promise.allSettled(calls)).map(({ status }) => status).join());`;
@@ -118,8 +124,8 @@ test("the limit doesn't count the time that calls of the same process take", asy
 
 test('nobody waits for the end of work that says how far it is, and the next call in line is not lost', async () => {
   const script = `
-    const { loadConfig } = await import('${src}/config.ts');
-    const { withTab } = await import('${src}/tab-lock.ts');
+    const { loadConfig } = await import('${srcUrl}/config.ts');
+    const { withTab } = await import('${srcUrl}/tab-lock.ts');
     const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
     const upload = withTab(loadConfig(), 'flow_upload', async (say) => { for (const n of [10, 20, 30, 40]) say(n + '% sent'), await sleep(500); });
     const patient = withTab(loadConfig(), 'another upload', async () => 'had its turn', { seconds: Infinity });
@@ -145,8 +151,9 @@ test('when the client closes the connection, waiting calls stop and the server e
   assert.deepEqual(await within(5, ended), { code: 0, signal: null, stderr: '' });
 });
 
+// Windows has no signals between processes: there kill('SIGTERM') ends a process at once, as SIGKILL does
 for (const how of ['the closed connection', 'SIGTERM'] as const)
-  test(`an upload that waits for the tab ends with ${how}`, async () => {
+  test(`an upload that waits for the tab ends with ${how}`, { skip: how === 'SIGTERM' && process.platform === 'win32' && 'Windows has no SIGTERM' }, async () => {
     const env = newHome();
     await holdTab(env);
     const { server, callTool, ended } = await rawServer(env);
@@ -161,8 +168,8 @@ for (const how of ['the closed connection', 'SIGTERM'] as const)
 
 test('behind several uploads, a call waits no longer than its limit', async () => {
   const script = `
-    const { loadConfig } = await import('${src}/config.ts');
-    const { withTab } = await import('${src}/tab-lock.ts');
+    const { loadConfig } = await import('${srcUrl}/config.ts');
+    const { withTab } = await import('${srcUrl}/tab-lock.ts');
     const upload = async (say) => { for (let n = 0; n < 8; n++) say('flow_upload'), await new Promise((done) => setTimeout(done, 100)); };
     for (let n = 0; n < 4; n++) withTab(loadConfig(), 'flow_upload', upload, { seconds: Infinity });
     const start = Date.now();

@@ -10,7 +10,8 @@
     "url": "git+https://github.com/Scyies/flow-mcp.git"
   },
   "os": [
-    "darwin"
+    "darwin",
+    "win32"
   ],
   "engines": {
     "node": ">=24"

@@ -21,16 +21,22 @@ import { inFlowTab } from './tab.ts';
 
 const THIS_FILE = 'src/download.ts';
 const SILENT_SECONDS = 30; // how long Flow's file server can send nothing
-const MAX_NAME = 255; // bytes, on macOS
+const MAX_NAME = 255; // bytes on macOS, UTF-16 units on Windows
+const WINDOWS = process.platform === 'win32';
 
 export const folderPath = z
   .string()
   .refine((path) => fullPath(path) !== null, 'The folder must be a full path, or one that starts with ~/');
 
+/** Windows: names it refuses, or changes. It drops dots and spaces at the end, and CON.mp4 is a device. */
+const notOnWindows = (name: string) =>
+  /[\\:*?"<>|]|[. ]$/.test(name) || /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i.test(name);
+
 export const fileName = z
   .string()
   .refine((name) => !/^\.{0,2}$|[/\p{Cc}]/u.test(name), 'The name must be a file name, without a folder or a line break')
-  .refine((name) => Buffer.byteLength(name) <= MAX_NAME, `The name is longer than ${MAX_NAME} bytes`);
+  .refine((name) => !WINDOWS || !notOnWindows(name), 'Windows does not take this name: no \\ : * ? " < > |, no dot or space at the end, and not a device such as CON or NUL')
+  .refine((name) => (WINDOWS ? name.length : Buffer.byteLength(name)) <= MAX_NAME, `The name is longer than ${MAX_NAME} ${WINDOWS ? 'characters' : 'bytes'}`);
 
 type Place = { folder: string; name?: string; overwrite?: boolean };
 type Original = { link: string; bytes: number | null; type: string; title: string; id: string };
@@ -230,7 +236,7 @@ export async function measure(path: string, type: string) {
       'ffprobe',
       ['-v', 'error', '-show_entries', 'stream=codec_name,width,height:stream_side_data=rotation:format=duration', '-of', 'json', path],
       // An app that starts the server doesn't always know the folders of Homebrew
-      { timeout: 10_000, env: { ...process.env, PATH: `${process.env.PATH}:/opt/homebrew/bin:/usr/local/bin` } },
+      { timeout: 10_000, windowsHide: true, env: WINDOWS ? process.env : { ...process.env, PATH: `${process.env.PATH}:/opt/homebrew/bin:/usr/local/bin` } },
     );
     const { streams, format } = JSON.parse(stdout);
     const picture = streams.find((stream: { width?: number }) => stream.width);
@@ -240,7 +246,8 @@ export async function measure(path: string, type: string) {
     return { duration: type === 'video' ? Number(format.duration) : null, width, height, codecs };
   } catch (err) {
     const isMissing = (err as NodeJS.ErrnoException).code === 'ENOENT';
-    const reason = isMissing ? 'ffprobe is not installed. To get it: brew install ffmpeg' : 'ffprobe could not read it';
+    const install = WINDOWS ? 'winget install ffmpeg' : 'brew install ffmpeg';
+    const reason = isMissing ? `ffprobe is not installed. To get it: ${install}` : 'ffprobe could not read it';
     return { duration: null, width: null, height: null, codecs: null, note: `The file is saved, but not measured: ${reason}` };
   }
 }

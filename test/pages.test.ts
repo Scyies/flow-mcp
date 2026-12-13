@@ -2,7 +2,8 @@
 // anything starts. No browser is installed in this home: a page that is allowed gets as far as that error.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -11,7 +12,7 @@ import { loadConfig } from '../src/config.ts';
 import { inFlowTab, requireProject } from '../src/tab.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'flow-mcp-test.'));
-after(() => rmSync(home, { recursive: true }));
+after(() => rmSync(home, { recursive: true, maxRetries: 10 })); // Windows frees a killed process's program a moment later
 process.env.FLOW_MCP_HOME = home;
 process.env.FLOW_MCP_CDP_PORT = '9447'; // nothing listens there
 
@@ -106,13 +107,36 @@ test('the language of the settings is null for the one of the account', () => {
   delete process.env.FLOW_MCP_UI_LANG;
 });
 
+/** Windows looks for a process named chrome.exe, so Node runs under that name there. */
+function chromeNamedNode(): string {
+  if (process.platform !== 'win32') return process.execPath;
+  const path = join(home, 'chrome.exe');
+  if (!existsSync(path)) copyFileSync(process.execPath, path);
+  return path;
+}
+
 for (const [flag, headless] of [['--headless=new', true], ['--headless', true], ['--no-first-run', false]] as const)
-  test(`a browser with ${flag} runs ${headless ? 'without' : 'with'} a window`, (t) => {
+  test(`a browser with ${flag} runs ${headless ? 'without' : 'with'} a window`, async (t) => {
     const cfg = loadConfig();
     const { profileDir } = cfg.browser;
-    const browser = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)', '--', `--user-data-dir=${profileDir}`, flag]);
+    const browser = spawn(chromeNamedNode(), ['-e', 'setTimeout(() => {}, 60_000)', '--', `--user-data-dir=${profileDir}`, flag]);
     t.after(() => (browser.kill(), rmSync(profileDir, { recursive: true })));
+    await once(browser, 'spawn');
     mkdirSync(profileDir, { recursive: true });
-    symlinkSync(`host-${browser.pid}`, join(profileDir, 'SingletonLock')); // as Chrome does
+    // As Chrome does: a link to its process on macOS, and on Windows a file that is there while it runs
+    if (process.platform === 'win32') writeFileSync(join(profileDir, 'lockfile'), '');
+    else symlinkSync(`host-${browser.pid}`, join(profileDir, 'SingletonLock'));
     assert.equal(runsHeadless(cfg), headless);
   });
+
+test('a browser of another profile is not ours, also when its profile begins the same', async (t) => {
+  const cfg = loadConfig();
+  const { profileDir } = cfg.browser;
+  const browser = spawn(chromeNamedNode(), ['-e', 'setTimeout(() => {}, 60_000)', '--', `--user-data-dir=${profileDir}-2`, '--headless=new']);
+  t.after(() => (browser.kill(), rmSync(profileDir, { recursive: true })));
+  await once(browser, 'spawn');
+  mkdirSync(profileDir, { recursive: true });
+  if (process.platform === 'win32') writeFileSync(join(profileDir, 'lockfile'), '');
+  else symlinkSync(`host-${browser.pid}`, join(profileDir, 'SingletonLock'));
+  assert.equal(runsHeadless(cfg), false);
+});

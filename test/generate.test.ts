@@ -206,7 +206,8 @@ test('a key has one record, which only its owner can read', () => {
   assert.equal(readGeneration(cfg, generation.key)!.state, 'submitted');
   const files = readdirSync(join(home, 'generations'));
   assert.equal(files.length, 1);
-  assert.equal(statSync(join(home, 'generations', files[0])).mode & 0o777, 0o600);
+  // Windows has no such mode: there the user's own folder keeps others out, by its access list
+  if (process.platform !== 'win32') assert.equal(statSync(join(home, 'generations', files[0])).mode & 0o777, 0o600);
   dropGeneration(cfg, generation.key);
   assert.equal(readGeneration(cfg, generation.key), null);
 });
