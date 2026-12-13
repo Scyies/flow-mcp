@@ -48,9 +48,8 @@ export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, 
 const askedOf = ({ max_credits, key, ...rest }: GenerateArgs): Asked => ({ ...rest, resolution: rest.resolution ?? null, length: rest.length ?? null });
 
 async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal) {
-  const { max_credits, key } = args;
   const asked = askedOf(args);
-  const known = readGeneration(cfg, key);
+  const known = readGeneration(cfg, args.key);
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
   try {
@@ -63,47 +62,65 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
       project,
       wanted,
       { start_frame, references, mentioned },
-      async (tab, quoted) => {
-        for (const name of ['resolution', 'length'] as const)
-          if (asked[name] === null && quoted.quote[name] !== null)
-            throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
-        const total = quoted.quote.total_credits;
-        if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-        const credits = await compose(tab, parts, quoted.pictures, signal);
-        if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
-        // A person can click in the window too. So the page lets a start out only when the record is there (see click)
-        const job = randomUUID().toUpperCase(); // as Flow's page writes its own
-        const clicked: Generation = {
-          key,
-          job,
-          asked,
-          account: tab.account,
-          total_credits: total,
-          credits_before: credits,
-          clicked_at: new Date().toISOString(),
-          state: 'clicked',
-        };
-        addGeneration(cfg, clicked);
-        mine = clicked;
-        const outcome = await click(tab, armedFor(job, asked, parts, quoted), signal);
-        if (outcome.state === 'stopped') {
-          dropGeneration(cfg, key);
-          mine = undefined;
-          throw new Error(`${outcome.reason}. Nothing was started, and the key can be used again`);
-        }
-        mine = { ...clicked, ...outcome };
-        updateGeneration(cfg, mine);
-        const after = await readCredits(tab.page).catch(() => undefined); // the page can be gone
-        mine = { ...mine, ...(after !== undefined && { credits_after: after }) };
-        updateGeneration(cfg, mine);
-        return report(mine);
-      },
+      (tab, quoted) => start(cfg, args, tab, quoted, signal, (record) => void (mine = record)),
       (page) => page.addInitScript({ content: `(${watchGenerations})(${JSON.stringify(HARMLESS)}, ${claim})` }),
     );
   } catch (err) {
     if (!mine) throw err;
     return { project: mine.asked.project, ...report(mine), problem: (err as Error).message };
   }
+}
+
+/**
+ * The way from the quote to Flow's answer: the limits, the prompt, the last checks, the record of the key, the click.
+ * `note` gets the record as long as the key has one, as from then on an error doesn't mean that nothing was started.
+ */
+export async function start(
+  cfg: FlowConfig,
+  args: GenerateArgs,
+  tab: FlowTab,
+  quoted: Quoted,
+  signal: AbortSignal,
+  note: (record: Generation | undefined) => void,
+) {
+  const { max_credits, key } = args;
+  const asked = askedOf(args);
+  const parts = partsOf(asked.prompt, asked.references?.length ?? 0);
+  for (const name of ['resolution', 'length'] as const)
+    if (asked[name] === null && quoted.quote[name] !== null)
+      throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
+  const total = quoted.quote.total_credits;
+  if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
+  const credits = await compose(tab, parts, quoted.pictures, signal);
+  if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
+  // A person can click in the window too. So the page lets a start out only when the record is there (see click)
+  const job = randomUUID().toUpperCase(); // as Flow's page writes its own
+  const clicked: Generation = {
+    key,
+    job,
+    asked,
+    account: tab.account,
+    total_credits: total,
+    credits_before: credits,
+    clicked_at: new Date().toISOString(),
+    state: 'clicked',
+  };
+  addGeneration(cfg, clicked);
+  note(clicked);
+  const outcome = await click(tab, armedFor(job, asked, parts, quoted), signal);
+  if (outcome.state === 'stopped') {
+    dropGeneration(cfg, key);
+    note(undefined);
+    throw new Error(`${outcome.reason}. Nothing was started, and the key can be used again`);
+  }
+  const settled = { ...clicked, ...outcome };
+  note(settled);
+  updateGeneration(cfg, settled);
+  const after = await readCredits(tab.page).catch(() => undefined); // the page can be gone
+  const last = { ...settled, ...(after !== undefined && { credits_after: after }) };
+  note(last);
+  updateGeneration(cfg, last);
+  return report(last);
 }
 
 /** What the caller gets to know about the click of this call. `reportOn` says later what became of it. */
