@@ -22,7 +22,11 @@ test('a shorter text replaces a longer one whole, also one with letters of sever
   await withTab({ lockFile } as never, long, async (say) => {
     const first = holderOf(lockFile);
     assert.ok(!first.includes('�'), 'no letter is cut in half');
-    assert.ok(long.startsWith(first), first);
+    const suffix = `, process ${process.pid}`;
+    assert.ok(first.endsWith(suffix), `a long text keeps the process: ${first}`);
+    assert.ok(long.startsWith(first.slice(0, -suffix.length)), first);
+    assert.ok(Buffer.byteLength(first) > 190, 'the text fills the room that the process leaves');
+    assert.equal(readFileSync(holderFile(lockFile)).length, 200);
     say('short');
     assert.equal(holderOf(lockFile), `short, process ${process.pid}`);
     assert.equal(readFileSync(holderFile(lockFile)).length, 200);

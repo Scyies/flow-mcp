@@ -70,10 +70,11 @@ export function withTab<T>(
     const file = await lock(cfg.lockFile, before, options);
     let textFile = file;
     // Always the same number of bytes, in one write, so a reader never sees a mix of two texts. A longer text is cut
-    // where a letter ends
+    // where a letter ends, before the process, which always fits
+    const suffix = `, process ${process.pid}`;
     const write = (text: string) => {
       const bytes = Buffer.alloc(HOLDER_BYTES, ' ');
-      bytes.write(`${text}, process ${process.pid}`);
+      bytes.write(suffix, bytes.write(text, 0, HOLDER_BYTES - Buffer.byteLength(suffix))); // write never cuts a letter in half
       writeSync(textFile, bytes, 0, HOLDER_BYTES, 0);
     };
     endsSoon = true;
