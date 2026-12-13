@@ -164,6 +164,14 @@ export function outputsOf(project: any, { job, media_ids = [] }: { job: string; 
 /** The id of the click that made this medium, or null, for example for an upload. */
 export const jobOf = (project: any, id: string): string | null => (project[1] ?? []).find(({ 3: facts }: any) => facts[4] === id)?.[3][5] ?? null;
 
+/** The name in the address of a medium's thumbnail. Flow's page shows it at another host, and at the end with the size. */
+export function thumbnailOf(project: any, id: string): string {
+  const address = (project[2] ?? []).find((medium: any) => medium[0] === id)?.[5]?.[5];
+  const [, name] = String(address).match(/\/asb\/([\w-]+)/) ?? [];
+  if (!name) throw new Error(`Flow sends the thumbnail of a picture in a new way. Correct thumbnailOf in ${THIS_FILE}`);
+  return name;
+}
+
 /** The type and state of one medium. The code of Flow's page also expects that one can be missing. */
 function describe(medium: any): { type: string; state?: string } {
   if (!medium) return { type: 'unknown' };

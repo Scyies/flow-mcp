@@ -17,6 +17,7 @@ Ask your agent things like:
 - *"How many Flow credits do I have left, and when do they reset?"*
 - *"What would an 8-second Veo 3.1 Lite clip in 9:16 cost?"*
 - *"Upload `~/Pictures/still.png` and make a video that begins with it. Spend 10 credits at most."*
+- *"Make a picture of the woman in `person.png` with the bag in `bag.png`."*
 - *"Download every video in my project to `~/Movies/flow`."*
 
 ## Careful with your credits
@@ -28,7 +29,7 @@ Only one tool can spend credits, `flow_generate`, and it is built not to surpris
 - **Never paid twice.** Each generation has a `key`. A call with a used key never clicks again. It reports what became of
   the first call, also after a timeout or a restart.
 - **Only what you asked for.** Just before the request leaves the browser, the page checks its prompt, model, project,
-  number of outputs and start frame. Anything else is stopped.
+  number of outputs, and its start frame or references. Anything else is stopped.
 
 ## Requirements
 

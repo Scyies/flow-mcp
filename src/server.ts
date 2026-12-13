@@ -115,7 +115,8 @@ const tools: Record<string, FlowTool> = {
       "Gives Google Flow's exact price of a planned generation, and generates nothing. project is the id of the project, " +
       'from flow_projects, type is image or video, and count is the number of outputs. total_credits is the price of all ' +
       'outputs together: never multiply it by count. start_frame, for a video only, is the media_id of a picture in the project that the ' +
-      'video begins with. model is the name that Flow shows, such as ' +
+      'video begins with. references, for an image only, are the media_ids of pictures in the project that the image is made after, such as a ' +
+      'person and a product that must stay the same: say in the prompt what to take from which one, in their order. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
@@ -129,6 +130,7 @@ const tools: Record<string, FlowTool> = {
       resolution: setting.optional(),
       length: z.int().positive().optional(),
       start_frame: z.string().optional(),
+      references: z.array(z.string()).min(1).optional(),
       count: z.int().positive(),
     }),
     run: inTurn(flowQuote),
@@ -153,6 +155,7 @@ const tools: Record<string, FlowTool> = {
       resolution: setting.optional(),
       length: z.int().positive().optional(),
       start_frame: z.string().optional(),
+      references: z.array(z.string()).min(1).optional(),
       count: z.int().positive(),
       max_credits: z.int().nonnegative(),
       key: z.string().trim().min(1).max(200),

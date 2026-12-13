@@ -8,7 +8,7 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { onlyGet, readCredits, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
+import { onlyGet, readCredits, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -43,13 +43,13 @@ async function generate(cfg: FlowConfig, { max_credits, key, ...rest }: Generate
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
   try {
-    const { project, prompt, start_frame, type, model, ratio, resolution, length, count } = asked;
+    const { project, prompt, start_frame, references, type, model, ratio, resolution, length, count } = asked;
     const wanted = { type, model, ratio, count, ...(resolution && { resolution }), ...(length && { length }) };
     return await withComposer(
       cfg,
       project,
       wanted,
-      start_frame,
+      { start_frame, references },
       async (tab, quoted) => {
         for (const name of ['resolution', 'length'] as const)
           if (asked[name] === null && quoted.quote[name] !== null)
@@ -120,7 +120,7 @@ function report(generation: Generation) {
 /** A call with a key that was used before. Never clicks: it looks in the project for what the first call has started. */
 async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
   const was = known.asked;
-  const differs = (Object.keys({ ...was, ...asked }) as (keyof Asked)[]).filter((name) => was[name] !== asked[name]);
+  const differs = (Object.keys({ ...was, ...asked }) as (keyof Asked)[]).filter((name) => JSON.stringify(was[name]) !== JSON.stringify(asked[name]));
   if (differs.length)
     throw new Error(
       `This key was used for another generation: ${differs.map((name) => `${name} was ${JSON.stringify(was[name])}`).join(', ')}. ` +
@@ -157,6 +157,8 @@ type Armed = {
   models: string[];
   /** The media id of the picture that a video begins with. */
   frame?: string;
+  /** The media ids of the pictures that an image is made after. */
+  references?: string[];
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
   ratio?: number;
   resolution?: number;
@@ -166,11 +168,11 @@ type Armed = {
 };
 
 /** From here on the page lets this one generation out. */
-async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame }: Asked, { quote, prices }: Quoted): Promise<void> {
-  const models = usesOf(prices, quote, frame !== undefined).filter(({ total }) => total === quote.total_credits).map((use) => use.id);
+async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame, references }: Asked, { quote, prices }: Quoted): Promise<void> {
+  const models = usesOf(prices, quote, useOf({ start_frame: frame, references })).filter(({ total }) => total === quote.total_credits).map((use) => use.id);
   const numbers = { ratio: NUMBERS[type].ratio[quote.ratio], resolution: NUMBERS[type].resolution[quote.resolution?.toLowerCase() ?? ''] };
   const procedure = START[frame ? 'videoFromFrame' : type];
-  const armed: Armed = { id, procedure, type, frame, project, prompt, count, models, ...numbers, state: 'ready' };
+  const armed: Armed = { id, procedure, type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
   await page.evaluate((armed) => void ((window as any).flowGeneration = armed), armed);
 }
 
@@ -218,7 +220,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
  * Checks Flow's request for a generation against what was asked for, and puts our id in the place of the page's own. Runs
  * in the page, so it can use nothing from this file. An error stops the request.
  */
-export function claim(body: string, { id, type, project, prompt, count, models, frame, ratio, resolution }: Omit<Armed, 'procedure' | 'state'>): string {
+export function claim(body: string, { id, type, project, prompt, count, models, frame, references, ratio, resolution }: Omit<Armed, 'procedure' | 'state'>): string {
   const must = (is: boolean, what: string) => {
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
@@ -233,7 +235,9 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
   for (const output of outputs) {
     const text = [[[prompt]]];
     must(same(isImage ? output[8] : output[0], isImage ? text : [null, null, text]), 'another prompt, or something attached to it');
-    must(!isImage || [0, 1, 2, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
+    must(!isImage || [0, 1, 6, 9, 10, 11].every((i) => output[i] === null), 'something attached to the prompt');
+    const pictures = references?.map((id) => [id, null, null, null, 1]) ?? null;
+    must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
     // With a first frame, the field after the ratio has it, and the next one has what is there without
     must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
     must(!frame || output[4]?.[1] === frame, `the picture ${output[4]?.[1]}, which is not the one that was asked for`);

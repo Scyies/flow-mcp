@@ -41,6 +41,14 @@ test('lets the generation out that was asked for, with our id and nothing else c
   assert.deepEqual(sent(claim(framedVideos(framed()), aFramedVideo)), [[framed()], where, [id, 2]]);
 });
 
+// Real, from 2026-12-12: two references
+const withPictures = (...ids: string[]) => image().map((value, at) => (at === 2 ? ids.map((id) => [id, null, null, null, 1]) : value));
+const aReferenced = { ...anImage, references: [own, id] };
+
+test('lets an image out with the references that were asked for', () => {
+  assert.deepEqual(sent(claim(images(withPictures(own, id)), aReferenced))[0], [withPictures(own, id)]);
+});
+
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
 for (const [name, text, asked, problem] of [
   ['another prompt', images(image([[['First line']]])), anImage, /another prompt/],
@@ -50,6 +58,11 @@ for (const [name, text, asked, problem] of [
   ['fewer outputs', images(image()), { ...anImage, count: 2 }, /1 outputs, not 2/],
   ['another model', images(image(undefined, 'GEM')), anImage, /the model GEM/],
   ['a picture', images(attached(6)), anImage, /something attached/],
+  ['references that nobody asked for', images(withPictures(own)), anImage, /not those that were asked for/],
+  ['no references', images(image()), aReferenced, /the pictures null/],
+  ['one reference missing', images(withPictures(own)), aReferenced, /not those that were asked for/],
+  ['another reference', images(withPictures(own, project)), aReferenced, /not those that were asked for/],
+  ['the references in another order', images(withPictures(id, own)), aReferenced, /not those that were asked for/],
   ['a picture at another place', images(attached(10)), anImage, /something attached/],
   ['another project', images(image()), { ...anImage, project: own }, /another project/],
   ['no id', body([[image()], null, where, ['x']]), anImage, /no id where it was/],
@@ -225,6 +238,16 @@ test('a key that was used for another generation is an error that says what diff
   const turn: Call['turn'] = (work) => work(() => {});
   await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'x', count: 2 }, { turn, signal }), /another generation: prompt was .*, count was 1\.[^]*with one@example\.com[^]*can have spent its price/);
   await assert.rejects(flowGenerate(cfg, { ...again, start_frame: own }, { turn, signal }), /another generation: start_frame was undefined/);
+  dropGeneration(cfg, generation.key);
+});
+
+test('the same references with a used key are no difference, and in another order they are one', async () => {
+  addGeneration(cfg, { ...generation, asked: { ...generation.asked, references: [own, id] } });
+  const { resolution, length, ...asked } = generation.asked;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn: Call['turn'] = (work) => work(() => {});
+  await assert.rejects(flowGenerate(cfg, { ...again, prompt: 'x', references: [own, id] }, { turn, signal }), /another generation: prompt was [^,]*\. /);
+  await assert.rejects(flowGenerate(cfg, { ...again, references: [id, own] }, { turn, signal }), /another generation: references was \["/);
   dropGeneration(cfg, generation.key);
 });
 

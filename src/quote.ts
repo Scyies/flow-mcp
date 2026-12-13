@@ -2,7 +2,7 @@
 // The composer is at the bottom of a project page. Its settings button shows a summary and opens a popup with all
 // settings and the quote. Flow works the quote out in the page, in the same step that draws the settings.
 import type { Locator, Page, Route } from 'playwright-core';
-import { ask, itemsOf, keepAnswers, readProject } from './assets.ts';
+import { ask, itemsOf, keepAnswers, readProject, thumbnailOf } from './assets.ts';
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { shown, type Labels } from './labels.ts';
@@ -30,9 +30,11 @@ const SAVED = 'flow-prompt-box-settings';
 /** Next to it are Flow's notes of the settings that it has reset itself, such as a model that is gone. */
 const ALL_SAVED = 'flow-prompt-box-';
 
-/** `start_frame` is the media id of a picture in the project, with which a video begins. */
-export const flowQuote = (cfg: FlowConfig, { project, start_frame, ...wanted }: { project: string; start_frame?: string } & Wanted) =>
-  withComposer(cfg, project, wanted, start_frame);
+/** The media ids of pictures in the project: the one that a video begins with, or those that an image is made after. */
+export type Attached = { start_frame?: string; references?: string[] };
+
+export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, ...wanted }: { project: string } & Attached & Wanted) =>
+  withComposer(cfg, project, wanted, { start_frame, references });
 
 /** The quote for the settings that the composer shows, with Flow's price list that it was checked against. */
 export type Quoted = { quote: { total_credits: number } & Settings; prices: Prices };
@@ -46,7 +48,7 @@ export async function withComposer<T extends object>(
   cfg: FlowConfig,
   project: string,
   wanted: Wanted,
-  startFrame?: string,
+  { start_frame, references }: Attached = {},
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
@@ -61,7 +63,8 @@ export async function withComposer<T extends object>(
       async (tab) => {
         const { account, page, labels, load, screenshot } = tab;
         const content = await readProject(page, project);
-        const picture = startFrame === undefined ? null : pictureFor(itemsOf(content), startFrame, wanted);
+        const frame = start_frame === undefined ? null : pictureFor(content, start_frame, wanted);
+        const pictures = references === undefined ? null : referencesFor(content, references, wanted);
         await waitForPlan(page);
         const prices = await readPrices(page);
         // Flow's page asks for a generation with a POST, as for all else that changes something. None can leave now
@@ -71,9 +74,10 @@ export async function withComposer<T extends object>(
         isBack = false;
         await keepUnsaved(page);
         const quote = await setComposer(page, labels, wanted)
-          .then(() => picture && attach(page, labels, picture))
-          .then(() => readQuote(page, labels, wanted, prices, picture !== null))
-          .then(async (quote) => ({ ...quote, ...(startFrame && { start_frame: startFrame }), ...(await work?.(tab, { quote, prices })) }))
+          .then(() => frame && attach(page, labels, frame))
+          .then(() => pictures && attachReferences(page, labels, pictures, prices))
+          .then(() => readQuote(page, labels, wanted, prices, useOf({ start_frame, references })))
+          .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices })) }))
           .catch(async (err) => {
             if (page.isClosed()) throw err; // then the error says why it closed
             await screenshot(); // before the page loads again
@@ -100,47 +104,93 @@ export async function withComposer<T extends object>(
   }
 }
 
-type Picture = { title: string; place: number };
+type Picture = { title: string; thumbnail: string };
 
-/** How to find a picture in Flow's picker, which shows titles and no ids: its title, and its place among those with the same one. */
-export function pictureFor(items: ReturnType<typeof itemsOf>, id: string, { type }: Wanted): Picture {
+/** The picture that a video begins with, as Flow's picker shows it. */
+export function pictureFor(content: unknown, id: string, { type }: Wanted): Picture {
   if (type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
-  const pictures = items.filter((item) => item.type === 'image' && item.state === 'success');
-  const picture = pictures.find(({ media_id }) => media_id === id);
-  if (!picture) throw new Error(`The project has no finished picture with the media id ${JSON.stringify(id)}. flow_assets lists them, and flow_upload adds one`);
-  const title = asShown(picture.title);
-  return { title, place: pictures.filter((other) => asShown(other.title) === title).indexOf(picture) };
+  return pictureIn(content, id);
 }
 
-/** A title as a page shows it, with one space for several. */
-const asShown = (title: string) => title.replace(/\s+/g, ' ').trim();
+/** The same for the pictures that an image is made after, in this order. */
+export function referencesFor(content: unknown, ids: string[], { type }: Wanted): Picture[] {
+  if (type !== 'image') throw new Error('Only an image can be made after references. Leave references out, or give a video a start_frame');
+  const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
+  return ids.map((id) => pictureIn(content, id));
+}
+
+function pictureIn(content: unknown, id: string): Picture {
+  const picture = itemsOf(content).find(({ media_id, type, state }) => media_id === id && type === 'image' && state === 'success');
+  if (!picture) throw new Error(`The project has no finished picture with the media id ${JSON.stringify(id)}. flow_assets lists them, and flow_upload adds one`);
+  return { title: picture.title, thumbnail: thumbnailOf(content, id) };
+}
+
+/**
+ * Attaches the picture from Flow's open picker, which closes then. A row of its list has no id. Its title can be that of
+ * many pictures, and the outputs of one click are in no certain order. Only the address of the thumbnail belongs to one picture.
+ */
+async function pickPicture(page: Page, { composer }: Labels, { title, thumbnail }: Picture): Promise<void> {
+  const picker = page.locator('flow-add-menu-popover-content');
+  await (await shown(picker.locator('input[type=text]'), 'the search for a picture', THIS_FILE)).fill(title, { timeout: 10_000 });
+  const list = await shown(picker.locator('cdk-virtual-scroll-viewport'), 'the list of pictures', THIS_FILE);
+  // The list for references has other things too, such as a character, which can show a picture of the project. It says what each one is
+  const row = list
+    .locator('[role=option]')
+    .filter({ has: page.locator(`img[src*="/${thumbnail}"]`) })
+    .filter({ hasNot: page.locator('.type-subtitle').filter({ hasNotText: composer.image }) });
+  await until(page, async () => {
+    if (!(await picker.count())) return; // a click that seemed to fail has attached it
+    if (!(await row.count())) {
+      // Flow draws only the rows in view and a few around them
+      await list.evaluate(
+        (list) => {
+          const isAtEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 1;
+          list.scrollTop = isAtEnd ? 0 : list.scrollTop + list.clientHeight;
+        },
+        undefined,
+        { timeout: 2_000 },
+      );
+      throw new Error(`Flow's list of pictures does not show ${JSON.stringify(title)}. If it is there, correct pickPicture in ${THIS_FILE}`);
+    }
+    // The first click selects a picture, and a click on the selected one attaches it. Flow selects the first by itself.
+    // aria-selected says which one it is only in the list for a first frame
+    const isSelected = await row.evaluate((row) => row.classList.contains('asset-item-active'), undefined, { timeout: 2_000 });
+    await row.click({ timeout: 2_000 });
+    if (!isSelected) throw new Error(`Flow's list of pictures does not select ${JSON.stringify(title)}`);
+    // The search can take effect between the look and the click, and Flow then selects another row. Then the click only selected
+    await picker.waitFor({ state: 'detached', timeout: 2_000 });
+  });
+}
 
 /**
  * Puts the picture in the composer as the first frame, and opens the popup again. The page was loaded just before, so no
- * other picture is there. That it is the right one shows only in the request, where `claim` in src/generate.ts checks it.
+ * other picture is there. `claim` in src/generate.ts checks in the request that it is the right one.
  */
-async function attach(page: Page, labels: Labels, { title, place }: Picture): Promise<void> {
+async function attach(page: Page, labels: Labels, picture: Picture): Promise<void> {
   const frames = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: /^\s*crop_free\s*$/ }) });
   await (await shown(frames, 'the choice of frames for a video', THIS_FILE)).click({ timeout: 10_000 });
   await page.keyboard.press('Escape'); // closes the popup
   const bar = page.locator('flow-prompt-box flow-ingredient-bar');
   await (await shown(bar.locator('button').first(), 'the place for the first frame', THIS_FILE)).click({ timeout: 10_000 });
-  const picker = page.locator('flow-add-menu-popover-content');
-  await (await shown(picker.locator('input[type=text]'), 'the search for a picture', THIS_FILE)).fill(title, { timeout: 10_000 });
-  const options = picker.locator('[role=option]');
-  await until(page, async () => {
-    const titles = (await options.allInnerTexts()).map(asShown);
-    const same = titles.flatMap((text, i) => (text === title ? [i] : []));
-    if (same[place] === undefined) throw new Error(`Flow's list of pictures does not show ${JSON.stringify(title)}`);
-    const option = options.nth(same[place]);
-    // The first click selects a picture, and a click on the selected one attaches it. Flow selects the first by itself
-    if ((await option.getAttribute('aria-selected', { timeout: 2_000 })) !== 'true') {
-      await option.click({ timeout: 2_000 });
-      throw new Error(`Flow's list of pictures does not select ${JSON.stringify(title)}`);
-    }
-    await option.click({ timeout: 2_000 });
-  });
+  await pickPicture(page, labels, picture);
   await shown(bar.locator('flow-image-ingredient-chip'), 'the picture in the composer', THIS_FILE);
+  await openComposer(page, labels);
+}
+
+/**
+ * Puts the pictures in the composer as references, in this order, and opens the popup again. As for a first frame,
+ * `claim` checks them in the request.
+ */
+async function attachReferences(page: Page, labels: Labels, pictures: Picture[], prices: Prices): Promise<void> {
+  requireRoom(prices, (await readComposer(page, labels)).settings, pictures.length);
+  await page.keyboard.press('Escape'); // closes the popup
+  const box = page.locator('flow-prompt-box');
+  for (const [i, picture] of pictures.entries()) {
+    await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
+    await pickPicture(page, labels, picture);
+    await shown(box.locator('flow-ingredient-bar flow-image-ingredient-chip').nth(i), `the picture ${JSON.stringify(picture.title)} in the composer`, THIS_FILE);
+  }
   await openComposer(page, labels);
 }
 
@@ -432,39 +482,53 @@ export async function readPrices(page: Page): Promise<Prices> {
 
 const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k': 3, '360p': 4 }; // Flow's numbers for a video
 
+/** What a prompt is made of, in the numbers of Flow's price list: 1 is a text, 3 a reference, 5 a first frame. */
+const NEEDS = { text: '1', references: '1,3', frame: '1,5' };
+export type Use = keyof typeof NEEDS;
+
+export const useOf = ({ start_frame, references }: Attached): Use => (start_frame !== undefined ? 'frame' : references ? 'references' : 'text');
+
 /**
- * What Flow's own price list has for these settings and a prompt of text, with or without a picture to begin with: the total for all outputs, and the name of
- * the model in the request that starts the generation. More than one when Flow lists several uses that fit, none when the
- * plan doesn't have this.
+ * What Flow's own price list has for these settings and a prompt of text, with or without pictures: the total for all
+ * outputs, the name of the model in the request that starts the generation, and the most references that it takes. More
+ * than one when Flow lists several uses that fit, none when the plan doesn't have this.
  */
-export function usesOf({ models, plan }: Prices, { type, model, resolution, length, count }: Settings, hasFrame = false): { id: string; total: number }[] {
+export function usesOf({ models, plan }: Prices, { type, model, resolution, length, count }: Settings, use: Use = 'text'): { id: string; total: number; mostReferences: number }[] {
   const isVideo = type === 'video';
   try {
     const family = models[0][isVideo ? 4 : 5].find(([name]: [string]) => name === model);
     const uses: any[] = family?.[1] ?? [];
     return uses
-      .filter((use) => use[isVideo ? 7 : 8]?.[0]?.some(([needs]: [number[]]) => String(needs) === (hasFrame ? '1,5' : '1'))) // 1 is a text, 5 a first frame
+      .filter((listed) => listed[isVideo ? 7 : 8]?.[0]?.some(([needs]: [number[]]) => String(needs) === NEEDS[use]))
       .filter((use) => !isVideo || ((use[16] ?? 8) === length && use[23]?.[0]?.includes(RESOLUTIONS[resolution!.toLowerCase()])))
-      .map((use) => ({ id: use[0], credits: use[4].find(([id]: [number]) => id === plan)?.[1]?.[0]?.[1] }))
+      .map((use) => ({ id: use[0], mostReferences: use[9], credits: use[4].find(([id]: [number]) => id === plan)?.[1]?.[0]?.[1] }))
       .filter(({ credits }) => typeof credits === 'number')
-      .map(({ id, credits }) => ({ id, total: credits * count }));
+      .map(({ credits, ...use }) => ({ ...use, total: credits * count }));
   } catch {
     throw new Error(`Flow sends its price list in a new way. Correct usesOf in ${THIS_FILE}`);
   }
 }
 
+/** Flow lets a person attach more references than the model takes, and leaves out the rest without a word. */
+export function requireRoom(prices: Prices, settings: Settings, count: number): void {
+  for (const { mostReferences } of usesOf(prices, settings, 'references')) {
+    if (typeof mostReferences !== 'number') throw new Error(`Flow sends its price list in a new way. Correct usesOf in ${THIS_FILE}`);
+    if (count > mostReferences) throw new Error(`Flow takes at most ${mostReferences} references for ${settings.model}, not ${count}`);
+  }
+}
+
 /** The totals only check the quote, and are never the answer. */
-export const totalsOf = (prices: Prices, settings: Settings, hasFrame = false): number[] => usesOf(prices, settings, hasFrame).map(({ total }) => total);
+export const totalsOf = (prices: Prices, settings: Settings, use?: Use): number[] => usesOf(prices, settings, use).map(({ total }) => total);
 
 /**
  * Reads the quote, after it has read back every setting that was asked for. The total is the one that Flow shows, for all
  * outputs together.
  */
-export function readQuote(page: Page, labels: Labels, wanted: Wanted, prices: Prices, hasFrame = false) {
+export function readQuote(page: Page, labels: Labels, wanted: Wanted, prices: Prices, use?: Use) {
   return until(page, async () => {
     const { popup, settings } = await readComposer(page, labels);
     requireSettings(settings, wanted);
-    return { total_credits: checkedTotal(popup.quote, totalsOf(prices, settings, hasFrame), labels), ...settings };
+    return { total_credits: checkedTotal(popup.quote, totalsOf(prices, settings, use), labels), ...settings };
   });
 }
 
