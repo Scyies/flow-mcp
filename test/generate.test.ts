@@ -522,7 +522,7 @@ function flowTab({ left = () => 40_000, account = () => 'one@example.com', evalu
   };
   const page = {
     evaluate: async (work: Function, args: unknown) => (await evaluating(args, send), run(work, structuredClone(args))), // the page gets a copy
-    unroute: async () => ((isRouted = false), void (await moments.unrouted?.(person))),
+    unroute: async (_: string, handler: unknown) => ((isRouted &&= handler !== onlyReads), void (await moments.unrouted?.(person))),
     keyboard: { press: async () => {}, insertText: async (more: string) => ((text += more), void (await moments.typed?.(person))) },
     isClosed: () => false,
     locator: () => locator,
@@ -592,8 +592,18 @@ for (const moment of ['typed', 'balance', 'tried'] as const)
     assert.match(error!, /loaded again during the call.*Nothing was started, and the key can be used again/);
     assert.deepEqual([clicks, noted, record, sent.includes('Z9cAtf'), isRouted()], [0, undefined, undefined, false, true]);
     // When the routes go, to load the page with the earlier settings, a request that comes late is stopped too
-    await (tab as any).page.unroute();
+    await (tab as any).page.unroute('**/*', onlyReads);
     await assert.rejects(send(), /loaded again/);
+  });
+
+for (const moment of ['tried', 'unrouted'] as const)
+  test(`a person's click whose start never came leaves nothing to click, and the key has no record (${moment})`, async () => {
+    let clicks = 0;
+    const { tab, sent, send } = flowTab({ [moment]: ({ empty }: Person) => empty(), clicked: () => clicks++ });
+    const { error, noted, record } = await startOn(tab);
+    assert.match(error!, /prompt box was emptied.*used the window.*Nothing was started, and the key can be used again/);
+    await assert.rejects(send()); // it can still come, as Flow's page asks for a token first
+    assert.deepEqual([clicks, noted, record, sent.includes('Z9cAtf')], [0, undefined, undefined, false]);
   });
 
 test('when the page is loaded again after the routes are gone, a start can have left, so the record stays', async () => {
@@ -623,6 +633,8 @@ for (const [name, options, limits, problem] of [
   });
 
 const armed = { ...anImage, state: 'held' as const };
+/** As `start` leaves the page for `click`: held, with the prompt in the box. */
+const ready = async (page: never) => (await hold(page), await (page as any).keyboard.insertText(prompt));
 test('a page that was loaded again is not armed, and gets no click', async () => {
   let clicks = 0;
   const { tab, window } = flowTab({ clicked: () => clicks++ });
@@ -634,7 +646,7 @@ test('a page that was loaded again is not armed, and gets no click', async () =>
 test('a call that ended before the click starts nothing', async () => {
   let clicks = 0;
   const { tab, page, window } = flowTab({ clicked: () => clicks++ });
-  await hold(page);
+  await ready(page);
   assert.deepEqual(await click(tab, armed, AbortSignal.abort()), { state: 'stopped', reason: 'The call or the session ended before the click' });
   assert.deepEqual([clicks, window.flowGeneration.state], [0, 'stopped']);
 });
@@ -643,7 +655,7 @@ const NO_REQUEST = "The server saw no request of Flow's page after the click";
 
 /** Runs `click` on a clock that the test moves on by 100 ms at a time. Gives its outcome and how long it took. */
 async function clickOn(t: TestContext, tab: never, signal = new AbortController().signal) {
-  await hold((tab as { page: never }).page);
+  await ready((tab as { page: never }).page);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
   let outcome: any;
   void click(tab, armed, signal).then((settled) => (outcome = settled));

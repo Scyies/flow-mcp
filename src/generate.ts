@@ -204,7 +204,7 @@ async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal:
     if (page.isClosed()) throw err;
     // A person who used the window can be why the rest went wrong
     const problem = (err as Error).message.split('\n')[0];
-    const why = (await isEmptied()) ? `Flow's prompt box was emptied during the call, so someone most likely used the window. ${problem}` : problem;
+    const why = (await isEmptied()) ? `${EMPTIED}. ${problem}` : problem;
     const reason = (await page.evaluate(whyNotHeld).catch(() => null)) ?? why;
     throw new Error(`${reason}. Nothing was started, and the key can be used again`);
   }
@@ -216,6 +216,7 @@ function requireTime({ left }: Pick<FlowTab, 'left'>, signal: AbortSignal): void
   if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
 }
 
+const EMPTIED = "Flow's prompt box was emptied during the call, so someone most likely used the window";
 const promptBox = (page: Page) => page.locator('flow-prompt-box [role=textbox]');
 
 /** Types one part of the prompt: a text, or the mention of a picture for a pointer. `claim` checks all of it in the request. */
@@ -471,12 +472,14 @@ export async function click(tab: Pick<FlowTab, 'page' | 'labels' | 'left' | 'ext
     }, armed);
     if (!isArmed) return settled({ state: 'stopped', reason: (await page.evaluate(whyNotHeld))! });
     // The page goes on holding until the route is gone. Or a person's click would pass here and fail there, and use up the key.
-    // When the page loads again after this, a start can leave, so every error from here on keeps the record
+    // When the page loads again after this, a start can leave, so an error keeps the record
     await page.unroute('**/*', onlyReads);
-    await page.evaluate(() => {
+    // A person's click empties the box, also when the start that it asked for has not come. Then there is nothing to click
+    const letOut = (box: Element, reason: string) => {
       const armed = (window as any).flowGeneration as Armed;
-      if (armed.state === 'held') armed.state = 'ready';
-    });
+      if (armed.state === 'held') Object.assign(armed, box.textContent?.trim() ? { state: 'ready' } : { state: 'stopped', reason });
+    };
+    await promptBox(page).evaluate(letOut, EMPTIED, { timeout: 1_000 });
     if (signal.aborted) await stop(ABORTED);
     // A person can have clicked in the window meanwhile, or the click can fail and have worked all the same. The page knows
     if ((await look()).state === 'ready') await buttonIn(tab).click({ timeout: CLICK_MS }).catch(() => {});
