@@ -332,10 +332,12 @@ function flowTab({ left = () => 40_000, unroute = () => {}, clicked = () => {}, 
   const run = (work: Function, ...args: unknown[]) => new Function(...Object.keys(scope), `return ${work}`)(...Object.values(scope))(...args);
   run(watchGenerations, ['nzlxg'], claim);
   const send: Send = (body = images(image())) => window.fetch('https://flow.google.com/_/data/batchexecute?rpcids=Z9cAtf', { method: 'POST', body });
-  const locator: any = {
+  // The button that starts a generation is the one that the server finds by its role
+  const button = { waitFor: async () => {}, click: async (options?: { trial?: boolean }) => void (options?.trial || clicked(send)) };
+  const locator = {
     waitFor: async () => {},
-    click: async (options?: { trial?: boolean }) => void (options?.trial || clicked(send)),
-    getByRole: () => locator,
+    click: async () => {},
+    getByRole: () => button,
     getByLabel: () => locator,
     evaluateAll: async () => ['Google Account: One (one@example.com)'],
   };
@@ -359,4 +361,72 @@ test('from the moment the routes go until a generation is armed, the page lets n
   // The price can be above the balance: then nothing arms the page, and it still holds until it loads again
   await assert.rejects(send());
   assert.deepEqual(sent, ['nzlxg']);
+});
+
+const NO_REQUEST = "The server saw no request of Flow's page after the click";
+
+/** Runs `click` on a clock that the test moves on by 100 ms at a time. Gives its outcome and how long it took. */
+async function clickOn(t: TestContext, tab: never) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  let outcome: any;
+  void click(tab, prompt, new AbortController().signal).then((settled) => (outcome = settled));
+  while (!outcome) {
+    await new Promise(setImmediate);
+    t.mock.timers.tick(100);
+  }
+  return { outcome, took: Date.now() };
+}
+
+test("a click whose request Flow answers is submitted, and the steps after it get the turn's whole time again", async (t) => {
+  const { tab, arm, media, extended } = flowTab({ clicked: (send) => void send() });
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  assert.deepEqual(outcome, { state: 'submitted', media_ids: [media] });
+  assert.ok(took < 1_000, `took ${took} ms`);
+  assert.equal(extended(), 1);
+});
+
+test('when no request leaves the page after the click, none can leave after the server gives up', async (t) => {
+  const { tab, window, sent, send, arm, extended } = flowTab();
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  // Flow may have sent it in another way, so the key stays used
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.ok(took >= 18_000 && took < 19_000, `took ${took} ms`);
+  await assert.rejects(send());
+  assert.deepEqual(sent, []);
+  assert.equal(window.flowGeneration.state, 'stopped');
+  assert.equal(extended(), 1);
+});
+
+test('a request that leaves just as the server gives up is what the click did', async (t) => {
+  const evaluating = async (args: unknown, send: Send) => {
+    if (args !== NO_REQUEST) return;
+    await send();
+    await new Promise(setImmediate); // Flow's answer comes in
+  };
+  const { tab, arm, media } = flowTab({ evaluating });
+  arm();
+  assert.deepEqual((await clickOn(t, tab)).outcome, { state: 'submitted', media_ids: [media] });
+});
+
+test('the wait for Flow\'s answer ends before the time limit of the call closes the browser', async (t) => {
+  const { tab, window, arm, extended } = flowTab({ left: () => 12_000 - Date.now() });
+  arm();
+  const { outcome, took } = await clickOn(t, tab);
+  assert.deepEqual(outcome, { state: 'clicked', reason: NO_REQUEST });
+  assert.ok(12_000 - took >= 1_500, `took ${took} ms of the 12 s that were left`);
+  assert.equal(window.flowGeneration.state, 'stopped');
+  assert.equal(extended(), 1);
+});
+
+test('with too little time left to see what a click does, there is no click, and the key can be used again', async (t) => {
+  let clicks = 0;
+  const { tab, window, arm } = flowTab({ left: () => 9_000, clicked: () => clicks++ });
+  arm();
+  const { outcome } = await clickOn(t, tab);
+  assert.equal(outcome.state, 'stopped');
+  assert.match(outcome.reason, /time/);
+  assert.equal(clicks, 0);
+  assert.equal(window.flowGeneration.state, 'stopped');
 });

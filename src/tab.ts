@@ -18,6 +18,8 @@ export type FlowTab = {
   screenshot: () => Promise<string>;
   /** Starts the time limit of `work` again. For work that can take long and has just seen that the page still answers. */
   extend: () => void;
+  /** The ms until the time limit of `work` closes the browser. */
+  left: () => number;
 };
 
 const ACCOUNT_SECONDS = 20;
@@ -47,14 +49,16 @@ export async function inFlowTab<T>(
     const load = (to: string) => loadFlow(page, to, cfg.language);
     const screenshot = () => (picture ??= saveScreenshot(cfg, page));
     const limit = setTimeout(() => (closing = stopBrowser(cfg).catch(() => {})), TURN_SECONDS * 1000);
-    const extend = () => void (closing || limit.refresh());
+    let end = Date.now() + TURN_SECONDS * 1000;
+    const extend = () => void (closing || (limit.refresh(), (end = Date.now() + TURN_SECONDS * 1000)));
+    const left = () => (closing ? 0 : end - Date.now());
     try {
       await prepare?.(page);
       await load(path);
       const account = await requireAccount(page);
       const labels = await labelsFor(page, cfg.language);
       const whatsNew = await closeWhatsNewWhenItAppears(page, labels);
-      return await work({ browser: state, page, account, labels, load, screenshot, extend }).catch(async (err: Error) => {
+      return await work({ browser: state, page, account, labels, load, screenshot, extend, left }).catch(async (err: Error) => {
         // With a time limit, so a page that hangs still gives its own error
         const isOpen = await Promise.race([whatsNew.isVisible().catch(() => false), sleep(2_000)]);
         const [reason] = err.message.split('\n');

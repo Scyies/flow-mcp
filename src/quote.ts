@@ -233,6 +233,8 @@ const readSaved = (page: Page) => page.evaluate((key) => localStorage.getItem(ke
 /**
  * Until the page loads again, Flow's changes of the settings stay in the page. If this server ends before that, the page
  * loads again by itself, or a person would generate with the settings of the quote. By then the turn is over (40 s).
+ * After a click the turn can go on longer (see `click` in src/generate.ts), but the click is settled then, and the page
+ * loads again in any case.
  */
 export const keepUnsaved = (page: Page) =>
   page.evaluate((names) => {
