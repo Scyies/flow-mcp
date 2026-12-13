@@ -195,13 +195,18 @@ async function pickPicture(page: Page, { composer }: Labels, { title, thumbnail 
   });
 }
 
+/** Chooses in the open popup what a video is made of. The icon of each choice is the same in every language. */
+async function chooseVideoType(page: Page, icon: RegExp, name: string): Promise<void> {
+  const choice = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: icon }) });
+  await (await shown(choice, `the choice of ${name} for a video`, THIS_FILE)).click({ timeout: 10_000 });
+}
+
 /**
  * Puts the picture in the composer as the first frame, and opens the popup again. The page was loaded just before, so no
  * other picture is there. `claim` in src/generate.ts checks in the request that it is the right one.
  */
 async function attach(page: Page, labels: Labels, picture: Picture): Promise<void> {
-  const frames = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: /^\s*crop_free\s*$/ }) });
-  await (await shown(frames, 'the choice of frames for a video', THIS_FILE)).click({ timeout: 10_000 });
+  await chooseVideoType(page, /^\s*crop_free\s*$/, 'frames');
   await page.keyboard.press('Escape'); // closes the popup
   const bar = page.locator('flow-prompt-box flow-ingredient-bar');
   await (await shown(bar.locator('button').first(), 'the place for the first frame', THIS_FILE)).click({ timeout: 10_000 });
@@ -217,10 +222,7 @@ async function attach(page: Page, labels: Labels, picture: Picture): Promise<voi
 async function attachReferences(page: Page, labels: Labels, pictures: Picture[], prices: Prices): Promise<void> {
   const { settings } = await readComposer(page, labels);
   requireRoom(prices, settings, pictures.length);
-  if (settings.type === 'video') {
-    const elements = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: /^\s*chrome_extension\s*$/ }) });
-    await (await shown(elements, 'the choice of elements for a video', THIS_FILE)).click({ timeout: 10_000 });
-  }
+  if (settings.type === 'video') await chooseVideoType(page, /^\s*chrome_extension\s*$/, 'elements');
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
   for (const [i, picture] of pictures.entries()) {
