@@ -13,7 +13,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
-| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video) and `references` (pictures for an image or a video, and for a video also one video) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
+| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video), `references` (pictures for an image or a video, and for a video also one video), and `video_start` and `video_end` (seconds, the part of that video to edit) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
@@ -121,10 +121,18 @@ list. Flow then always edits that video, and uses the pictures for it. `flow_gen
   depends on the whole seconds and the resolution.
 - Flow changes or drops some things without a word. Here they are errors: a video for an image, two videos, a `model` that doesn't
   edit, `length` with a video, and more pictures than an edit takes.
-- A video that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit had 3 to 15 s, or 3
+- A video, or a part of one, that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit had 3 to 15 s, or 3
   to 10 s with Flow's smallest plan, and at most 5 pictures. These limits, like the model that edits, come from Flow's price
-  list. Flow gives a length that is a little too long, such as 3.02 s for 3 s, so up to 0.1 s over the limit is fine.
-- An edit is always of the whole video: when Flow's trim bar doesn't reach its end, that is an error too.
+  list. Flow gives a length that is a little too long, such as 3.02 s for 3 s, so up to 0.1 s over the limit is fine
+  when no `video_end` was given.
+- `video_start` and `video_end` choose the part that Flow edits, in seconds of the video and with fractions if you want. Without a
+  start it begins with the video, and without an end it goes to the end. A video that is longer than Flow can edit needs them. They
+  are errors without a video in `references`, and so is an end that is not after the start or not in the video.
+- Flow cuts at whole frames: it counts 30 a second for an uploaded video and 24 for one that it made. So the edit can begin and end
+  up to 0.05 s from the seconds that were asked for, and more is an error. The answer has the seconds where Flow's trim bar stands.
+- Flow can show the price of 3 s and ask for 4 s when a part is a little shorter than whole seconds, such as 3.99 s. The server then
+  moves an end that you gave by a frame, so that both are the same. It can't for a whole video that ends like that, such as
+  one of 5.99 s: that is an error, which gives a `video_end` to use.
 
 Flow leaves out the year of the reset date, so `credits_reset` uses the year that puts it nearest to now. A free account
 gets new credits every day, and Flow shows only the time: then it is the next time.
@@ -184,6 +192,8 @@ an item from another project is an error. Two pictures with the same title are m
 use one only as an example for a new video. The edit is a new item in the project, and the first video stays as it was.
 It has the `ratio` that was asked for, also when the first video has another: Flow draws the scene anew for it, without bars.
 
+- The result has only the edited seconds. `video_start` and `video_end` choose them (see The price of an edit), and the rest of the first
+  video is not in it.
 - Pictures can go with the video (see The price of an edit for how many), such as "Replace the cube with the object of {{2}}". A second
   video, a `start_frame` and a `length` can't. `model` is needed, and must be the one that edits. `resolution` and `count` work as for a new video.
 - `{{n}}` counts every item of `references`, the video too. A pointer to the video itself is an error, as Flow drops it from the
