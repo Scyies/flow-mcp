@@ -56,12 +56,16 @@ const referencedVideo = (...pictures: string[]): unknown[] => [
 ];
 const referencedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'MZZa6b');
 const aReferencedVideo = { ...aVideo, models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, resolution: 4, references: [own, id, project] };
+const withOnePicture = { ...aReferencedVideo, references: [own] };
 
 test('lets pictures to video out with exactly the pictures in their order and our job id', () => {
   const output = referencedVideo(own, id, project);
   assert.deepEqual(sent(claim(referencedVideos(output), aReferencedVideo)), [[output], where, [id, 2]]);
-  const veo = referencedVideo(own).slice(0, 6).with(2, 'veo_3_1_r2v_lite');
-  claim(referencedVideos(veo), { ...aReferencedVideo, models: ['veo_3_1_r2v_lite'], references: [own] });
+  // 17k-veo-request and 17m-720p-request, 2026-12-13: at 720p the output ends with the ids
+  for (const model of ['veo_3_1_r2v_lite', 'macaron_cookie_r2v_3s']) {
+    const at720p = referencedVideo(own).slice(0, 6).with(2, model);
+    assert.deepEqual(sent(claim(referencedVideos(at720p), { ...withOnePicture, models: [model], resolution: 1 }))[0], [at720p]);
+  }
   claim(referencedVideos(output, output), { ...aReferencedVideo, count: 2 });
 });
 
@@ -81,14 +85,26 @@ for (const [name, output, asked, problem] of [
   ['another ratio', referencedVideo(own, id, project).with(3, 1), aReferencedVideo, /another ratio/],
   ['another count', referencedVideo(own, id, project), { ...aReferencedVideo, count: 2 }, /outputs, not 2/],
   ['another project', referencedVideo(own, id, project), { ...aReferencedVideo, project: own }, /another project/],
-  ['a video', referencedVideo(own, id, project).with(1, [[null, own, 0, 90, null, [], [3]]]), aReferencedVideo, /the pictures/],
+  ['a video', referencedVideo(own).with(1, [[null, own, 0, 90, null, [], [3]]]), withOnePicture, /the pictures/],
   ['a voice', referencedVideo(own, id, project).with(7, [['charon']]), aReferencedVideo, /something attached/],
+  ['a voice in the place of the ids', referencedVideo(own, id, project).with(5, [['charon']]), aReferencedVideo, /something attached/],
+  ['a voice next to the ids', referencedVideo(own, id, project).with(5, [['charon'], null, null, null, id, own]), aReferencedVideo, /something attached/],
+  ['a video after the ids', referencedVideo(own, id, project).with(5, [null, null, null, null, id, own, [null, own, 0, 90]]), aReferencedVideo, /something attached/],
+  ['no ids', referencedVideo(own, id, project).with(5, null), aReferencedVideo, /something attached/],
   ['another resolution', referencedVideo(own, id, project).with(11, [1]), aReferencedVideo, /another resolution/],
+  ['no resolution at 360p', referencedVideo(own, id, project).slice(0, 6), aReferencedVideo, /another resolution/],
+  ['a resolution at 720p', referencedVideo(own, id, project).with(11, [1]), { ...aReferencedVideo, resolution: 1 }, /another resolution/],
   ['an attachment in a new field', [...referencedVideo(own, id, project), [['unasked']]], aReferencedVideo, /something attached/],
 ] as const)
   test(`stops pictures to video with ${name}`, () => {
     assert.throws(() => claim(referencedVideos([...output]), asked), problem);
   });
+
+test('stops pictures to video with a voice or anything else next to its three fields', () => {
+  const outputs = [referencedVideo(own, id, project)];
+  for (const request of [[outputs, where, [['charon']], [own, 2]], [outputs, where, null, [own, 2]]])
+    assert.throws(() => claim(body(request, 'MZZa6b'), aReferencedVideo), /4 fields, not 3/);
+});
 
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
 for (const [name, text, asked, problem] of [

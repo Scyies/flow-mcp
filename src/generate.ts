@@ -253,6 +253,7 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const isId = (value: unknown) => typeof value === 'string' && /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(value);
   const form = new URLSearchParams(body);
   const calls = JSON.parse(form.get('f.req') ?? 'null');
   must(calls?.length === 1 && calls[0].length === 1, 'another form');
@@ -261,6 +262,7 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
   const isImage = type === 'image';
   const isReferencedVideo = !isImage && references !== undefined;
   must(!isReferencedVideo || calls[0][0][0] === 'MZZa6b', 'another procedure');
+  must(!isReferencedVideo || request.length === 3, `${request.length} fields, not 3`);
   must(Array.isArray(outputs) && outputs.length === count, `${outputs?.length} outputs, not ${count}`);
   for (const output of outputs) {
     const text = [[[prompt]]];
@@ -270,7 +272,11 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     must(!isImage || same(output[2], pictures), `the pictures ${JSON.stringify(output[2])}, which are not those that were asked for`);
     if (isReferencedVideo) {
       must(same(output[1], references.map((id) => [null, id])), `the pictures ${JSON.stringify(output[1])}, which are not those that were asked for`);
-      must(output.every((value: unknown, i: number) => [0, 1, 2, 3, 5, 11].includes(i) || value === null), 'something attached to the prompt');
+      // 5 has two ids of Flow's page, and 7 would have the voices. The resolution is last, and Flow leaves it out for 720p (1)
+      const ids = output[5];
+      must(ids?.length === 6 && ids.every((value: unknown, i: number) => (i < 4 ? value === null : isId(value))), 'something attached to the prompt');
+      must([4, 6, 7, 8, 9, 10].every((i) => (output[i] ?? null) === null) && output.length <= 12, 'something attached to the prompt');
+      must(same(output.slice(11), resolution === 1 ? [] : [[resolution]]), 'another resolution');
     } else {
       // With a first frame, the field after the ratio has it, and the next one has what is there without
       must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
@@ -280,12 +286,11 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     const model = output[isImage ? 5 : isReferencedVideo ? 2 : 1];
     must(models.includes(model), `the model ${model}, which is not the one of the quote (${models})`);
     must(ratio === undefined || output[isImage ? 4 : isReferencedVideo ? 3 : 2] === ratio, 'another ratio');
-    // Veo omits the resolution here; its quoted model already fixes it. Omni also sends it explicitly.
-    must(resolution === undefined || (isReferencedVideo ? output[11] == null || same(output[11], [resolution]) : output[17] === resolution), 'another resolution');
+    must(isReferencedVideo || resolution === undefined || output[17] === resolution, 'another resolution');
   }
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');
   const ids = request.at(-1);
-  must(Array.isArray(ids) && /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(ids[0]), 'no id where it was');
+  must(Array.isArray(ids) && isId(ids[0]), 'no id where it was');
   ids[0] = id;
   calls[0][0][1] = JSON.stringify(request);
   form.set('f.req', JSON.stringify(calls));
