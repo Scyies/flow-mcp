@@ -60,8 +60,9 @@ const references = z
   .min(1)
   .describe(
     'The media_ids of finished pictures in this project, for an image or a video. Cannot be used with start_frame. Point at one in ' +
-      'the prompt of flow_generate: {{1}} is the first of them. An order in words, such as "image 2", is not safe: for a video the ' +
-      'wrong picture can be used, and a pointer changes the order in which Flow gets the pictures. So never mix the two in one prompt',
+      'the prompt of flow_generate: {{1}} is the first of them. A position in words, such as "image 2", works only for an image. For a ' +
+      'video it is not safe: the wrong picture can be used. A pointer changes the order in which Flow gets the pictures, so never mix the ' +
+      'two in one prompt',
   );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
@@ -174,7 +175,7 @@ const tools: Record<string, FlowTool> = {
       'from flow_projects, type is image or video, and count is the number of outputs. total_credits is the price of all ' +
       'outputs together: never multiply it by count. start_frame, for a video only, is the media_id of a picture in the project that the ' +
       'video begins with. references, for an image or a video, are the media_ids of finished pictures in this project, such as a ' +
-      'person and a product that must stay the same. They are attached in the order given. ' +
+      'person and a product that must stay the same. Flow gets them in the order given, unless the prompt of flow_generate points at some. ' +
       'A video in references is not supported yet. More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +

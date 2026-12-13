@@ -156,10 +156,11 @@ was lost. Two files with the same name but another content get two items.
 `start_frame` is the media id of a picture in the project, for example from `flow_upload`. The video begins with it. The
 page checks before the request leaves that this picture is in it, and no other.
 
-`references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a product
-that must stay the same. Flow gets them in the order given, unless the prompt has pointers (see below), and the same check covers them. How many it takes depends on the
-model and comes from Flow's price list. More is an error that says how many, before any picture is attached. A model that has
-no price with references, or none for this length and resolution, is an error too. A video in `references` is not supported yet.
+`references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a
+product that must stay the same. Flow gets them in the order given, unless the prompt has pointers (see below), and the
+same check covers them. How many it takes depends on the model and comes from Flow's price list. More is an error that
+says how many, before any picture is attached. A model that has no price with references, or none for this length and
+resolution, is an error too. A video in `references` is not supported yet.
 
 For a video, the server chooses Flow's Elements mode, called Ingredients in English, and puts the earlier settings back
 afterwards. Its quote is the total that Flow shows, checked against the price list for pictures to video.
@@ -180,12 +181,12 @@ video, and the same pointer can be there more than once.
 - Each pointer takes up to a second or so of the call's 40. Ten pictures with five pointers fit, but a very busy computer can be too
   slow for them. When the time runs out before the click, nothing was started and the key is free.
 
-`key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. Its record is written when the prompt
-is in the box, just before the click. Until then nothing can start a generation in that page, also when a person clicks in the window: that ends
-the call with an error, and the key stays free. When a call
-fails or times out, call again with the same key and the same arguments: it looks in the project for what the first call has
-started, and answers like `flow_wait`, with `credits_now`. Use a new key for another take, or when the state is `refused` or
-`failed` and `credits_spent` is 0. The records are in the `generations` folder of the home folder.
+`key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. Its record
+is written when the prompt is in the box, just before the click. Until then nothing can start a generation in that page,
+also when a person clicks in the window or loads the page again: that ends the call with an error, and the key stays free.
+When a call fails or times out, call again with the same key and the same arguments: it looks in the project for what the
+first call has started, and answers like `flow_wait`, with `credits_now`. Use a new key for another take, or when the
+state is `refused` or `failed` and `credits_spent` is 0. The records are in the `generations` folder of the home folder.
 They have the prompts and the account, and nothing deletes them.
 
 `credits_spent` is `unknown` when the balance changed by another amount than the price, for example because you generated
