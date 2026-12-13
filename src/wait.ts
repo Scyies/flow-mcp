@@ -19,6 +19,7 @@ export async function flowWait(cfg: FlowConfig, { jobs }: { jobs: string[] }, { 
   let account: string | null = null;
   let credits: number | null = null;
   let isOver = false;
+  const limit = new AbortController(); // also ends a look that still waits for the tab, so it leaves the line
 
   const look = async (project: string, ids: string[]) => {
     const seen = await turn(async () => {
@@ -36,13 +37,12 @@ export async function flowWait(cfg: FlowConfig, { jobs }: { jobs: string[] }, { 
         },
         (page) => keepAnswers(page, project),
       );
-    });
+    }, { signal: AbortSignal.any([signal, limit.signal]) });
     if (!seen || isOver) return;
     ({ account, credits } = seen);
     reports = reports.map((report) => seen.found.find(({ job }) => job === report.job) ?? report);
   };
 
-  const limit = new AbortController();
   const deadline = Date.now() + LIMIT_SECONDS * 1000;
   const work = async () => {
     for (let looks = 1; ; looks++) {

@@ -192,3 +192,38 @@ test('a project that cannot be opened does not hide the outputs in another', asy
   assert.deepEqual([all_settled, calls], [false, 2]);
   assert.deepEqual(updates, [{ progress: 1, message: '1 of 2 jobs settled, 1 could not be looked at' }]);
 });
+
+test('after 50 s a look that still waits for the tab gives up its place in line, and adds no problem to the answer', async (t) => {
+  queue(t);
+  let given: AbortSignal | undefined;
+  const turn: Call['turn'] = (_, options) =>
+    new Promise((_, fail) => {
+      given = options?.signal;
+      given?.addEventListener('abort', () => fail(given!.reason));
+    });
+  const updates: unknown[] = [];
+  const cfg = newFolder();
+  addGeneration(cfg, submitted);
+  const answer = flowWait(cfg, { jobs: [submitted.job] }, { turn, signal, progress: (update) => updates.push(update) });
+  await settle();
+  assert.equal(given?.aborted, false);
+  t.mock.timers.tick(50_000);
+  const { all_settled, jobs } = await answer;
+  assert.equal(given?.aborted, true);
+  await settle();
+  assert.deepEqual([all_settled, jobs.map(({ state, problem }) => [state, problem])], [false, [['working', undefined]]]);
+  assert.deepEqual(updates, []);
+});
+
+test('a look also gives up its place in line when the client gives up', async () => {
+  const client = new AbortController();
+  let given: AbortSignal | undefined;
+  const turn: Call['turn'] = (_, options) => new Promise((_, fail) => ((given = options?.signal), given?.addEventListener('abort', () => fail(given!.reason))));
+  const cfg = newFolder();
+  addGeneration(cfg, submitted);
+  const answer = flowWait(cfg, { jobs: [submitted.job] }, { turn, signal: client.signal });
+  await settle();
+  client.abort();
+  assert.equal(given?.aborted, true);
+  await answer; // nobody reads it
+});
