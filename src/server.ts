@@ -53,7 +53,7 @@ const setting = z.string().trim().min(1);
 // Arguments that several tools take
 const project = z.string().describe('The id of the project, from flow_projects');
 const type = z.enum(['image', 'video']).describe('What to make: image or video');
-const length = z.int().positive().describe('The length of a video in seconds. Only for a video');
+const length = z.int().positive().describe('The length of a video in seconds. Only for a new video: with a video in references, its own length counts');
 const start_frame = z.string().describe('Only for a video: the media_id of a picture in the project that the video begins with');
 const references = z
   .array(z.string())
@@ -62,7 +62,7 @@ const references = z
     'The media_ids of finished pictures in this project, for an image or a video. Cannot be used with start_frame. Point at one in ' +
       'the prompt of flow_generate: {{1}} is the first of them. A position in words, such as "image 2", works only for an image. For a ' +
       'video it is not safe: the wrong picture can be used. A pointer changes the order in which Flow gets the pictures, so never mix the ' +
-      'two in one prompt',
+      'two in one prompt. In flow_quote, one of them can be a finished video: Flow then edits that video. flow_generate does not take a video yet',
   );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
@@ -176,7 +176,10 @@ const tools: Record<string, FlowTool> = {
       'outputs together: never multiply it by count. start_frame, for a video only, is the media_id of a picture in the project that the ' +
       'video begins with. references, for an image or a video, are the media_ids of finished pictures in this project, such as a ' +
       'person and a product that must stay the same. Flow gets them in the order given, unless the prompt of flow_generate points at some. ' +
-      'A video in references is not supported yet. More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
+      'One of references can be a finished video, if type is video: Flow then edits that video, and uses the pictures for it. The answer has edit: true, the ' +
+      'model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow takes. Leave length out then, and model too, or ' +
+      'give the one that edits. A video that is too short or too long is an error with its length and the limit. flow_generate does not take a video yet. ' +
+      'More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
@@ -188,7 +191,7 @@ const tools: Record<string, FlowTool> = {
       type,
       model: setting
         .optional()
-        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now'),
+        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now, or the one that edits when references has a video'),
       ratio: setting.optional().describe('The aspect ratio, such as 9:16. Left out: as Flow has it now'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Left out: as Flow has it now'),
       length: length.optional(),

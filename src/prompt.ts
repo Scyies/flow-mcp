@@ -1,6 +1,6 @@
 // The prompt of a generation, and its pointers: {{1}} is the first item of `references`. Flow gets a mention of it there,
 // as when a person types @ and picks it.
-import type { Picture } from './quote.ts';
+import type { Item } from './quote.ts';
 
 /** A piece of text, or the place of a picture in `references`, from 0. */
 export type Part = string | number;
@@ -38,5 +38,5 @@ export const orderOf = (references: string[], parts: Part[]): string[] =>
 /** A part as Flow's request has it: a text, or a mention of a picture with its media id and title. */
 export type FlowPart = [string] | [null, [[string, string]]];
 
-export const inFlow = (parts: Part[], pictures: Picture[]): FlowPart[] =>
+export const inFlow = (parts: Part[], pictures: Item[]): FlowPart[] =>
   parts.map((part) => (typeof part === 'string' ? [part] : [null, [[pictures[part].id, pictures[part].title]]]));

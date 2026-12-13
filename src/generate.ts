@@ -9,14 +9,14 @@ import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
 import { inFlow, orderOf, partsOf, type FlowPart, type Part } from './prompt.ts';
-import { onlyReads, pickPicture, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Picture, type Quoted, type Settings, type Use } from './quote.ts';
+import { onlyReads, pickItem, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Item, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
 const THIS_FILE = 'src/generate.ts';
 
-/** Flow's requests that start a generation of each kind, by the names of the procedures that they call. */
-const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
+/** Flow's requests that start a generation of each kind, by the names of the procedures that they call. An edit can only be quoted so far. */
+const START: Record<Exclude<Use, 'edit'>, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b' };
 /** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in the picker for a start frame. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
@@ -91,7 +91,7 @@ export async function start(
       throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
   const total = quoted.quote.total_credits;
   if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-  const credits = await compose(tab, parts, quoted.pictures, signal);
+  const credits = await compose(tab, parts, quoted.references, signal);
   if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
   // A person can click in the window too. So the page lets a start out only when the record is there (see click)
   const job = randomUUID().toUpperCase(); // as Flow's page writes its own
@@ -178,7 +178,7 @@ async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
  * has no record yet. So an error leaves the key free. Gives the balance. Two guards are on: the page's hold, which also
  * stays when this server ends, and the route of `withComposer`, which also stays when the page loads again.
  */
-async function compose(tab: FlowTab, parts: Part[], pictures: Picture[], signal: AbortSignal): Promise<number> {
+async function compose(tab: FlowTab, parts: Part[], pictures: Item[], signal: AbortSignal): Promise<number> {
   const { page } = tab;
   let typed = 0;
   // A person's click empties the box. Flow's request can stay away then: it asks for a token first, and that can't leave either
@@ -220,7 +220,7 @@ const EMPTIED = "Flow's prompt box was emptied during the call, so someone most 
 const promptBox = (page: Page) => page.locator('flow-prompt-box [role=textbox]');
 
 /** Types one part of the prompt: a text, or the mention of a picture for a pointer. `claim` checks all of it in the request. */
-async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, pictures: Picture[]): Promise<void> {
+async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, pictures: Item[]): Promise<void> {
   const part = parts[i];
   const box = promptBox(page);
   if (i === 0) {
@@ -244,7 +244,7 @@ async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, part
   if (typeof before === 'string' && !/[ \n]$/.test(before)) await page.keyboard.insertText(' ');
   await page.keyboard.type('@');
   const { id, title } = pictures[part];
-  await pickPicture(page, labels, pictures[part]);
+  await pickItem(page, labels, pictures[part]);
   const earlier = parts.slice(0, i).filter((other) => other === part).length;
   await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
 }
@@ -309,13 +309,14 @@ type Armed = {
 };
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
-function armedFor(id: string, { type, project, count, start_frame: frame, references }: Asked, parts: Part[], { quote, prices, pictures }: Quoted): Armed {
-  const use = useOf(type, { start_frame: frame, references });
+function armedFor(id: string, { type, project, count, start_frame: frame, references }: Asked, parts: Part[], { quote, prices, references: items }: Quoted): Armed {
+  const use = useOf(type, { start_frame: frame, references: items });
+  if (use === 'edit') throw new Error('An edit can only be quoted so far'); // `referencesFor` has refused the video already
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
   const order = references && orderOf(references, parts);
-  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, pictures), count, models, ...numbers, state: 'held' };
+  return { id, use, procedure: START[use], type, frame, references: order, project, prompt: inFlow(parts, items), count, models, ...numbers, state: 'held' };
 }
 
 /**

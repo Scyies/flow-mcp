@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, fits, hasAll, isOption, keepUnsaved, onlyReads, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireRoom, settingsOf, totalsOf, useOf, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, onlyReads, pictureFor, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireWhole, settingsOf, totalsOf, useOf, usesOf, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -243,22 +243,26 @@ test("takes the plan from Flow's answer about the account, and 0 or none for the
   assert.equal(await planIn([9]), 1);
 });
 
+const picture: Item = { id: 'a', type: 'image', title: 'cup', thumbnail: 'thumbnail_of-a' };
+const clip: Item = { id: 'b', type: 'video', title: 'cup', thumbnail: 'thumbnail_of-b' };
+
 test('a quote with references counts only at the price with references', async () => {
   const page = { evaluate: async () => omni, isClosed: () => true } as never;
   const prices = { models: [[null, null, null, [], [['Omni 1.2 Flash', [
     use(all(24), { video: [[[[1, 6]]]], length: 8, resolution: [[1]] }),
     use(all(99), { video: onlyText, length: 8, resolution: [[1]] }),
   ]]], []]], plan: 2 };
-  assert.equal((await readQuote(page, labels, {}, prices, { references: ['a'] })).total_credits, 48);
+  assert.equal((await readQuote(page, labels, {}, prices, { references: [picture] })).total_credits, 48);
   await assert.rejects(readQuote(page, labels, {}, prices), /these settings cost 198/);
 });
 
 test('each kind of generation has its own name', () => {
   assert.equal(useOf('image', {}), 'image');
-  assert.equal(useOf('image', { references: ['a'] }), 'imageFromReferences');
+  assert.equal(useOf('image', { references: [picture] }), 'imageFromReferences');
   assert.equal(useOf('video', {}), 'video');
   assert.equal(useOf('video', { start_frame: 'a' }), 'videoFromFrame');
-  assert.equal(useOf('video', { references: ['a'] }), 'videoFromReferences');
+  assert.equal(useOf('video', { references: [picture] }), 'videoFromReferences');
+  for (const references of [[clip], [clip, picture], [picture, clip]]) assert.equal(useOf('video', { references }), 'edit');
 });
 
 test('a video with a first frame has its own price in the list', () => {
@@ -300,6 +304,111 @@ test('pictures to video use their own prices and reference limits from Flow', ()
   assert.throws(() => requireRoom(noLimit, settings, 1), /price list in a new way/);
 });
 
+// HTrJv, 2026-12-13: what it costs to edit a video, for 3, 4, ... 15 s. Each use has the table of both resolutions, with each price twice
+const EDIT_PRICES = { 4: [3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 18, 20], 1: [9, 12, 15, 18, 21, 24, 27, 30, 36, 42, 48, 54, 60] };
+const editTable = () =>
+  [1, 4].flatMap((resolution) => EDIT_PRICES[resolution as 1 | 4].flatMap((credits, i) => [2, 3].map((first) => [[first, i + 3, resolution], [null, credits]])));
+const editUse = (id: string, resolution: number, prices: unknown = all(0)) =>
+  Object.assign(use(prices, { video: [[[[1, 6, 18, 19, 20]]]], most: 5, resolution: [[resolution]] }), { 0: id, 21: [3, 3, 5, 15], 25: [editTable()] });
+const none = [[1, [null, []]], [2, [null, []]], [3, [null, []]]]; // Flow's form for a plan that can't have it
+const editPrices = (): Prices => {
+  const prices = structuredClone(videoPrices);
+  prices.models[0][4][0][1].push(
+    editUse('macaron_cookie_edit', 1),
+    editUse('macaron_cookie_edit_entry', 1, none),
+    editUse('macaron_cookie_edit_360p', 4),
+    editUse('macaron_cookie_edit_entry_360p', 4, none),
+  );
+  return prices;
+};
+const edited: Settings = { ...omniSettings, resolution: '360p', length: 3, count: 1 };
+
+test('an edit has its price in a table of its own, by whole seconds and resolution', () => {
+  const total = (settings: Partial<Settings>) => totalsOf(editPrices(), { ...edited, ...settings }, 'edit');
+  assert.deepEqual(total({}), [3]);
+  assert.deepEqual(total({ count: 2 }), [6]);
+  assert.deepEqual(total({ resolution: '720p' }), [9]);
+  assert.deepEqual([total({ length: 10 }), total({ length: 11 }), total({ length: 15 })], [[10], [12], [20]]);
+  assert.deepEqual(total({ length: 15, resolution: '720p' }), [60]);
+  // A row that is missing is no price, and never the 0 in the usual place
+  assert.deepEqual([total({ length: 2 }), total({ length: 16 }), total({ resolution: '1080p' })], [[], [], []]);
+  assert.deepEqual(usesOf(editPrices(), edited, 'edit').map(({ id }) => id), ['macaron_cookie_edit_360p']);
+  // The other kinds keep their prices next to it
+  assert.deepEqual(totalsOf(editPrices(), edited, 'videoFromReferences'), [3]);
+  assert.deepEqual(totalsOf(editPrices(), edited), [99]);
+});
+
+test('an edit whose price is not clear in the list is an error', () => {
+  const two = editPrices();
+  two.models[0][4][0][1].at(-2)[25][0].find(([key]: [number[]]) => String(key) === '3,3,4')[1][1] = 4;
+  assert.throws(() => totalsOf(two, edited, 'edit'), /more than one price for an edit of 3 s at 360p: 3, 4.*src\/quote\.ts/);
+  assert.deepEqual(totalsOf(two, { ...edited, length: 4 }, 'edit'), [4]);
+  const moved = editPrices();
+  moved.models[0][4][0][1].at(-2)[25] = null;
+  assert.throws(() => totalsOf(moved, edited, 'edit'), /price list in a new way.*src\/quote\.ts/);
+});
+
+test("the limits of an edit are those of Flow's price list", () => {
+  assert.deepEqual(requireEditRoom(editPrices(), edited, 5), { shortest: 3, longest: 15 });
+  assert.deepEqual(requireEditRoom(editPrices(), { ...edited, length: null }, 0), { shortest: 3, longest: 15 });
+  assert.throws(() => requireEditRoom(editPrices(), edited, 6), /at most 5 pictures with a video for Omni 1\.2 Flash, not 6/);
+  assert.throws(() => requireEditRoom(editPrices(), { ...edited, resolution: '1080p' }, 0), /no price for an edit with Omni 1\.2 Flash at 1080p/);
+  const other = editPrices();
+  Object.assign(other.models[0][4][0][1].at(-2), { 9: 2, 25: [[[[3, 4, 4], [null, 4]], [[3, 10, 4], [null, 10]], [[3, 12, 1], [null, 42]]]] });
+  assert.deepEqual(requireEditRoom(other, edited, 2), { shortest: 4, longest: 10 });
+  assert.throws(() => requireEditRoom(other, edited, 3), /at most 2 pictures/);
+  other.models[0][4][0][1].at(-2)[9] = null;
+  assert.throws(() => requireEditRoom(other, edited, 0), /price list in a new way/);
+});
+
+test('only a model that edits can have a video, and a quote without a model is for that one', () => {
+  assert.equal(editorFor(editPrices()), 'Omni 1.2 Flash');
+  assert.equal(editorFor(editPrices(), 'omni 1.2 flash'), 'Omni 1.2 Flash');
+  for (const model of ['Veo 3.1 Lite', 'Veo 4']) assert.throws(() => editorFor(editPrices(), model), new RegExp(`${model} does not edit videos.*Omni 1\\.2 Flash`));
+  assert.throws(() => editorFor(videoPrices), /no model that edits a video/);
+  const two = editPrices();
+  two.models[0][4][1][1].push(editUse('veo_edit', 1));
+  assert.throws(() => editorFor(two), /Give the model.*Omni 1\.2 Flash, Veo 3\.1 - Lite/);
+  assert.equal(editorFor(two, 'Veo 3.1 Lite'), 'Veo 3.1 - Lite');
+});
+
+test('a video counts only when Flow edits all of it', () => {
+  const limits = { shortest: 3, longest: 15 };
+  // As Flow's trim bar stood for real videos on 2026-12-13
+  for (const [end, length] of [[3, 3.018594], [10, 10.0078], [4.01, 4.017052], [5.410249, 5.410249], [15, 15.02]]) requireWhole({ start: 0, end, length }, limits);
+  assert.throws(() => requireWhole({ start: 0, end: 15, length: 28.003265 }, limits), /The video is 28 s long.*at most 15 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 15, length: 15.4 }, limits), /The video is 15\.4 s long.*at most 15 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 2, length: 2.020136 }, limits), /The video is 2\.02 s long.*at least 3 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 2.99, length: 2.99 }, limits), /at least 3 s/);
+  assert.throws(() => requireWhole({ start: 0, end: 5, length: 5.4 }, limits), /only 0 to 5 s of the video's 5\.4 s/);
+  assert.throws(() => requireWhole({ start: 1, end: 5.4, length: 5.4 }, limits), /only 1 to 5\.4 s of the video's 5\.4 s/);
+  // The limits are those that are given
+  assert.throws(() => requireWhole({ start: 0, end: 11, length: 11 }, { shortest: 3, longest: 10 }), /at most 10 s/);
+});
+
+// 2026-12-13: the popup with a video of 3 s in the composer. Flow shows no model, and the length only in the summary
+const edit: Popup = { ...omni, summary: 'Vídeo · 360p · 3s x1', groups: replaced(replaced(omni, 'Resolução do vídeo', [group('Resolução do vídeo', '*360p 720p')]), 'Quantidade de resultados', [group('Quantidade de resultados', '*x1 x2 x3 x4')]).groups, buttons: [], model: null, length: null, quote: 'A geração vai usar 3 créditos' };
+
+test('reads the settings of an edit, for which Flow shows no model', () => {
+  assert.deepEqual(settingsOf(edit, labels, 'Omni 1.2 Flash'), edited);
+  assert.throws(() => settingsOf(edit, labels), /does not show "Selecionar família de modelos"/);
+  // With a model, Flow would make a new video
+  assert.throws(() => settingsOf({ ...edit, model: 'Omni 1.2 Flash' }, labels, 'Omni 1.2 Flash'), /still shows a model/);
+});
+
+test('the quote of an edit says so, with the seconds that Flow takes', async () => {
+  const page = (popup: Popup) => ({ evaluate: async () => popup, isClosed: () => true }) as never;
+  const wanted = { type: 'video' as const, model: 'Omni 1.2 Flash', count: 1 };
+  const attached = { references: [picture, clip], cut: { start: 0, end: 3, length: 3.018594 } };
+  assert.deepEqual(await readQuote(page(edit), labels, wanted, editPrices(), attached), { total_credits: 3, ...edited, edit: true, video_start: 0, video_end: 3 });
+  // The price of pictures to video is 3 as well: the one of another length shows which list counts
+  await assert.rejects(readQuote(page({ ...edit, quote: 'A geração vai usar 9 créditos' }), labels, wanted, editPrices(), attached), /shows 9 credits.*cost 3/);
+  // Still the length of before the video was attached
+  await assert.rejects(readQuote(page({ ...edit, summary: 'Vídeo · 360p · 8s x1', quote: 'A geração vai usar 8 créditos' }), labels, wanted, editPrices(), attached), /shows 8 s.*0 to 3 s/);
+  const long = { ...edit, summary: 'Vídeo · 360p · 5s x1', quote: 'A geração vai usar 5 créditos' };
+  assert.equal((await readQuote(page(long), labels, wanted, editPrices(), { references: [clip], cut: { start: 0, end: 5.410249, length: 5.410249 } })).total_credits, 5);
+});
+
 test("takes as many references as Flow's list says for the model", () => {
   const prices = { models, plan: 2 };
   const settings = settingsOf(image, labels);
@@ -323,6 +432,8 @@ const inProject = [
   ['c', 'cup', 6, 4],
   ['d', 'cup', 6, 3],
   ['e', 'a  pot\u202f1', 6, 3],
+  ['f', 'cup', 7, 1],
+  ['g', 'cup', 7, 3],
 ] as const;
 const content = [
   null,
@@ -334,9 +445,9 @@ const content = [
 ];
 
 test('a first frame is a finished picture of the project, and only a video has one', () => {
-  assert.deepEqual(pictureFor(content, 'd', { type: 'video' }), { id: 'd', title: 'cup', thumbnail: 'thumbnail_of-d' });
+  assert.deepEqual(pictureFor(content, 'd', { type: 'video' }), { id: 'd', type: 'image', title: 'cup', thumbnail: 'thumbnail_of-d' });
   // Flow's search finds only the title exactly as it is, such as with the narrow space in the name of a screenshot
-  assert.deepEqual(pictureFor(content, 'e', { type: 'video' }), { id: 'e', title: 'a  pot\u202f1', thumbnail: 'thumbnail_of-e' });
+  assert.deepEqual(pictureFor(content, 'e', { type: 'video' }), { id: 'e', type: 'image', title: 'a  pot\u202f1', thumbnail: 'thumbnail_of-e' });
   for (const id of ['b', 'c', 'x']) assert.throws(() => pictureFor(content, id, { type: 'video' }), /no finished picture/);
   assert.throws(() => pictureFor(content, 'a', { type: 'image' }), /Only a video/);
 });
@@ -348,9 +459,20 @@ test('references are finished pictures of the project in the order that was aske
   assert.throws(() => referencesFor(content, ['a', 'x'], { type: 'image' }), /no finished picture/);
 });
 
-test('a video reference tells the caller that only pictures work so far', () => {
-  assert.throws(() => referencesFor(content, ['b'], { type: 'video' }), /Only pictures work in references for a video so far.*flow_assets/);
-  assert.throws(() => referencesFor(content, ['b'], { type: 'image' }), /no finished picture/);
+test('a finished video can be among the references of a video, at its place', () => {
+  assert.deepEqual(referencesFor(content, ['d', 'b', 'a'], { type: 'video' }).map(({ id, type }) => [id, type]), [['d', 'image'], ['b', 'video'], ['a', 'image']]);
+  assert.deepEqual(referencesFor(content, ['b'], { type: 'video' }), [{ id: 'b', type: 'video', title: 'cup', thumbnail: 'thumbnail_of-b' }]);
+  assert.throws(() => referencesFor(content, ['b', 'b'], { type: 'video' }), /twice/);
+  assert.throws(() => referencesFor(content, ['b', 'x'], { type: 'video' }), /no finished picture or video with the media id "x"/);
+  assert.throws(() => referencesFor(content, ['f'], { type: 'video' }), /no finished picture or video with the media id "f"/);
+});
+
+test('what Flow would do to a video without a word is an error', () => {
+  assert.throws(() => referencesFor(content, ['a', 'b'], { type: 'image' }), /can't make an image from a video/);
+  assert.throws(() => referencesFor(content, ['b', 'g'], { type: 'video' }), /one video at a time.*has 2/);
+  assert.throws(() => referencesFor(content, ['b'], { type: 'video', length: 8 }), /Leave length out/);
+  assert.throws(() => referencesFor(content, ['b', 'a'], { type: 'video', length: 8 }, false), /flow_generate does not take a video in references yet.*flow_quote/);
+  assert.equal(referencesFor(content, ['a'], { type: 'video', length: 8 }, false).length, 1);
 });
 
 test('a picture without a thumbnail that the server can read is an error', () => {

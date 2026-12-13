@@ -122,7 +122,7 @@ test('stops pictures to video with a voice or anything else next to its three fi
 });
 
 // Real, from 2026-12-13, with other ids and titles: 10-paid-mention, 19-mention-order (o1, o3, o4) and 02-mentions (p1, p3)
-const titled = [{ id: own, title: 'cup 1.jpg' }, { id, title: 'bag 2.jpg' }, { id: project, title: 'hat 3.jpg' }].map((picture) => ({ ...picture, thumbnail: 'x' }));
+const titled = [{ id: own, title: 'cup 1.jpg' }, { id, title: 'bag 2.jpg' }, { id: project, title: 'hat 3.jpg' }].map((picture) => ({ ...picture, type: 'image' as const, thumbnail: 'x' }));
 const [cup, bag, hat] = titled.map(({ id, title }) => [null, [[id, title]]]);
 const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), titled), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length)) });
 const mentionedVideo = (parts: unknown[], ...pictures: string[]) => referencedVideos(referencedVideo(...pictures).with(0, [null, null, [parts]]));
@@ -537,7 +537,7 @@ const call: GenerateArgs = { project, prompt, type: 'image', model: 'Nano Banana
 const quotedAt = (total: number): Quoted => {
   const { project, prompt, length, ...settings } = generation.asked;
   const use = Object.assign([], { 0: 'BELUGA', 4: [[1, [[null, total]]]], 8: [[[[1]]]] });
-  return { quote: { total_credits: total, ...settings, length: null }, prices: { plan: 1, models: [Object.assign([], { 5: [['Nano Banana 3', [use]]] })] }, pictures: [] };
+  return { quote: { total_credits: total, ...settings, length: null }, prices: { plan: 1, models: [Object.assign([], { 5: [['Nano Banana 3', [use]]] })] }, references: [] };
 };
 /** Runs `start`, and gives its answer or error, what the caller was told about the record, and the record itself. */
 async function startOn(tab: never, { max_credits = 0, total = 0, quoted = quotedAt(total), client = signal } = {}) {
