@@ -55,7 +55,7 @@ const referencedVideo = (...pictures: string[]): unknown[] => [
   [null, null, null, null, id, own], null, null, null, null, null, [4],
 ];
 const referencedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'MZZa6b');
-const aReferencedVideo = { ...aVideo, models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, references: [own, id, project] };
+const aReferencedVideo = { ...aVideo, models: ['macaron_cookie_r2v_3s_360p'], ratio: 2, resolution: 4, references: [own, id, project] };
 
 test('lets pictures to video out with exactly the pictures in their order and our job id', () => {
   const output = referencedVideo(own, id, project);
@@ -83,6 +83,7 @@ for (const [name, output, asked, problem] of [
   ['another project', referencedVideo(own, id, project), { ...aReferencedVideo, project: own }, /another project/],
   ['a video', referencedVideo(own, id, project).with(1, [[null, own, 0, 90, null, [], [3]]]), aReferencedVideo, /the pictures/],
   ['a voice', referencedVideo(own, id, project).with(7, [['charon']]), aReferencedVideo, /something attached/],
+  ['another resolution', referencedVideo(own, id, project).with(11, [1]), aReferencedVideo, /another resolution/],
   ['an attachment in a new field', [...referencedVideo(own, id, project), [['unasked']]], aReferencedVideo, /something attached/],
 ] as const)
   test(`stops pictures to video with ${name}`, () => {

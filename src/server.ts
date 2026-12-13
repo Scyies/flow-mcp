@@ -58,7 +58,7 @@ const start_frame = z.string().describe('Only for a video: the media_id of a pic
 const references = z
   .array(z.string())
   .min(1)
-  .describe('Only for an image: the media_ids of pictures in the project that the image is made after, in the order in which the prompt names them');
+  .describe('The media_ids of finished pictures in this project, for an image or a video, in the order given. Cannot be used with start_frame. For a video, positions such as "image 2" are not reliable');
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
 /**
@@ -169,8 +169,10 @@ const tools: Record<string, FlowTool> = {
       "Gives Google Flow's exact price of a planned generation, and generates nothing. project is the id of the project, " +
       'from flow_projects, type is image or video, and count is the number of outputs. total_credits is the price of all ' +
       'outputs together: never multiply it by count. start_frame, for a video only, is the media_id of a picture in the project that the ' +
-      'video begins with. references, for an image only, are the media_ids of pictures in the project that the image is made after, such as a ' +
-      'person and a product that must stay the same: say in the prompt what to take from which one, in their order. model is the name that Flow shows, such as ' +
+      'video begins with. references, for an image or a video, are the media_ids of finished pictures in this project, such as a ' +
+      'person and a product that must stay the same. They are attached in the order given, and cannot be used with start_frame. ' +
+      'A video in references is not supported yet. More pictures than the model takes is an error that gives its limit. ' +
+      'For a video, positions such as "image 2" are not reliable. model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
@@ -201,7 +203,9 @@ const tools: Record<string, FlowTool> = {
       'what became of the first call. So after a timeout or an error, call again with the same key and the same arguments. A new ' +
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
-      'whenever Flow has them for the model. prompt is sent as it is. Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
+      'whenever Flow has them for the model. references takes project pictures for images or videos, in the order given; ' +
+      'it cannot be used with start_frame. For a video, positions such as "image 2" are not reliable. ' +
+      'prompt is sent as it is. Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
     // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },

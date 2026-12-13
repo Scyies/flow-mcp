@@ -215,7 +215,12 @@ async function attach(page: Page, labels: Labels, picture: Picture): Promise<voi
  * `claim` checks them in the request.
  */
 async function attachReferences(page: Page, labels: Labels, pictures: Picture[], prices: Prices): Promise<void> {
-  requireRoom(prices, (await readComposer(page, labels)).settings, pictures.length);
+  const { settings } = await readComposer(page, labels);
+  requireRoom(prices, settings, pictures.length);
+  if (settings.type === 'video') {
+    const elements = page.locator(`${POPUP} [role=radio]`).filter({ has: page.locator('mat-icon', { hasText: /^\s*chrome_extension\s*$/ }) });
+    await (await shown(elements, 'the choice of elements for a video', THIS_FILE)).click({ timeout: 10_000 });
+  }
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
   for (const [i, picture] of pictures.entries()) {
@@ -518,7 +523,7 @@ export async function readPrices(page: Page): Promise<Prices> {
   return { models, plan: (account as any[])[3] || 1 }; // Flow takes 0 for the smallest plan too
 }
 
-const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k': 3, '360p': 4 }; // Flow's numbers for a video
+export const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k': 3, '360p': 4 }; // Flow's numbers for a video
 
 /** Flow's numbers: 1 is text, 3 an image's reference, 5 a first frame, 6 a video's reference. */
 const NEEDS = { text: '1', references: '1,3', frame: '1,5' };

@@ -8,7 +8,7 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { onlyGet, readCredits, requireComposable, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
+import { onlyGet, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -196,7 +196,8 @@ type Armed = {
 /** From here on the page lets this one generation out. */
 async function arm(page: Page, id: string, { type, project, prompt, count, start_frame: frame, references }: Asked, { quote, prices }: Quoted): Promise<void> {
   const models = usesOf(prices, quote, useOf({ start_frame: frame, references })).filter(({ total }) => total === quote.total_credits).map((use) => use.id);
-  const numbers = { ratio: NUMBERS[type].ratio[quote.ratio], resolution: NUMBERS[type].resolution[quote.resolution?.toLowerCase() ?? ''] };
+  const resolutions = type === 'video' && references ? RESOLUTIONS : NUMBERS[type].resolution;
+  const numbers = { ratio: NUMBERS[type].ratio[quote.ratio], resolution: resolutions[quote.resolution?.toLowerCase() ?? ''] };
   const procedure = START[frame ? 'videoFromFrame' : type === 'video' && references ? 'videoFromReferences' : type];
   const armed: Armed = { id, procedure, type, frame, references, project, prompt, count, models, ...numbers, state: 'ready' };
   await page.evaluate((armed) => void ((window as any).flowGeneration = armed), armed);
@@ -279,7 +280,8 @@ export function claim(body: string, { id, type, project, prompt, count, models, 
     const model = output[isImage ? 5 : isReferencedVideo ? 2 : 1];
     must(models.includes(model), `the model ${model}, which is not the one of the quote (${models})`);
     must(ratio === undefined || output[isImage ? 4 : isReferencedVideo ? 3 : 2] === ratio, 'another ratio');
-    must(resolution === undefined || output[17] === resolution, 'another resolution');
+    // Veo omits the resolution here; its quoted model already fixes it. Omni also sends it explicitly.
+    must(resolution === undefined || (isReferencedVideo ? output[11] == null || same(output[11], [resolution]) : output[17] === resolution), 'another resolution');
   }
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');
   const ids = request.at(-1);

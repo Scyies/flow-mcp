@@ -13,7 +13,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
-| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video) and `references` (for an image) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. |
+| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video) and `references` (pictures for an image or a video) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. |
 | `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
@@ -156,9 +156,17 @@ was lost. Two files with the same name but another content get two items.
 `start_frame` is the media id of a picture in the project, for example from `flow_upload`. The video begins with it. The
 page checks before the request leaves that this picture is in it, and no other.
 
-`references` are the media ids of pictures in the project that an image is made after, such as a person and a product that
-must stay the same. Flow gets them in this order, and the same check covers them. How many it takes depends on the model. More
-is an error that says how many.
+`references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a product
+that must stay the same. Flow gets them in the order given, and the same check covers them. How many it takes depends on the
+model and comes from Flow's price list. More is an error that says how many, before any picture is attached. A model without
+a reference price is an error too. A video in `references` is not supported yet.
+
+For a video, the server chooses Flow's Elements mode, called Ingredients in English, and puts the earlier settings back
+afterwards. Its quote is the total that Flow shows, checked against the price list for pictures to video.
+`start_frame` and `references` use different video modes and cannot be used together. The same id twice, an unknown id or
+an item from another project is an error. Two pictures with the same title are matched by their thumbnails.
+
+For a video, positions such as "image 2" are not reliable. Describe what the reference picture contributes to the clip.
 
 `key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. When a call
 fails or times out, call again with the same key and the same arguments: it looks in the project for what the first call has
@@ -263,7 +271,7 @@ The answers are the same in both, except for `credits_reset_text` and the words 
 The names that the code looks for, in each language, are in
 [`src/labels.ts`](../src/labels.ts).
 
-- **Generations:** the click sends `Z9cAtf` for an image, `YhhmEf` for a video and `eb1hJf` for one with a start frame. Flow's page makes up an id for each click
+- **Generations:** the click sends `Z9cAtf` for an image, `YhhmEf` for a video, `eb1hJf` for one with a start frame and `MZZa6b` for pictures to video. Flow's page makes up an id for each click
   and puts it last in the request. Flow keeps it with every output of that click. The server puts its own id there, which
   is in the record before the click. So a job is found again also when the answer is lost.
 - **Several accounts:** an address has the number of the account, such as `/u/1/project/...` for the second one. An address
