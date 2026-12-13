@@ -442,7 +442,7 @@ test("takes as many references as Flow's list says for the model", () => {
 const now = Math.floor(Date.now() / 1000);
 const inProject = [
   ['a', 'cup', 6, 3],
-  ['b', 'cup', 7, 3],
+  ['b', 'cup', 7, 3, ['', null, 'an uploaded file']],
   ['c', 'cup', 6, 4],
   ['d', 'cup', 6, 3],
   ['e', 'a  pot\u202f1', 6, 3],
@@ -452,9 +452,9 @@ const inProject = [
 const content = [
   null,
   inProject.map(([id, title]) => [`workflow-${id}`, null, null, [title, [now, 1], null, null, id, null, [now, 1]], 'p']),
-  inProject.map(([id, , field, state]) => {
+  inProject.map(([id, , field, state, upload = null]) => {
     const facts = [[now, 1], 'a prompt', null, null, null, `https://lh3.googleusercontent.com/asb/thumbnail_of-${id}`, null, null, [state]];
-    return Object.assign(Array(8).fill(null), { 0: id, 5: facts, [field]: [[null, 1]] });
+    return Object.assign(Array(8).fill(null), { 0: id, 5: facts, [field]: [[null, 1], null, null, null, upload] });
   }),
 ];
 
@@ -475,7 +475,9 @@ test('references are finished pictures of the project in the order that was aske
 
 test('a finished video can be among the references of a video, at its place', () => {
   assert.deepEqual(referencesFor(content, ['d', 'b', 'a'], { type: 'video' }).map(({ id, type }) => [id, type]), [['d', 'image'], ['b', 'video'], ['a', 'image']]);
-  assert.deepEqual(referencesFor(content, ['b'], { type: 'video' }), [{ id: 'b', type: 'video', title: 'cup', thumbnail: 'thumbnail_of-b' }]);
+  assert.deepEqual(referencesFor(content, ['b'], { type: 'video' }), [{ id: 'b', type: 'video', title: 'cup', thumbnail: 'thumbnail_of-b', rate: 30 }]);
+  // Flow made this one
+  assert.deepEqual(referencesFor(content, ['g'], { type: 'video' })[0].rate, 24);
   assert.throws(() => referencesFor(content, ['b', 'b'], { type: 'video' }), /twice/);
   assert.throws(() => referencesFor(content, ['b', 'x'], { type: 'video' }), /no finished picture or video with the media id "x"/);
   assert.throws(() => referencesFor(content, ['f'], { type: 'video' }), /no finished picture or video with the media id "f"/);

@@ -2,7 +2,7 @@
 // The composer is at the bottom of a project page. Its settings button shows a summary and opens a popup with all
 // settings and the quote. Flow works the quote out in the page, in the same step that draws the settings.
 import type { Locator, Page, Route } from 'playwright-core';
-import { ask, itemsOf, keepAnswers, readProject, thumbnailOf } from './assets.ts';
+import { ask, isUpload, itemsOf, keepAnswers, readProject, thumbnailOf } from './assets.ts';
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { shown, type Labels } from './labels.ts';
@@ -140,8 +140,8 @@ export async function withComposer<T extends object>(
   }
 }
 
-/** A picture or a video of the project, as Flow's picker shows it. */
-export type Item = { id: string; type: 'image' | 'video'; title: string; thumbnail: string };
+/** A picture or a video of the project, as Flow's picker shows it. `rate` is the frames a second that Flow's page counts for a video. */
+export type Item = { id: string; type: 'image' | 'video'; title: string; thumbnail: string; rate?: number };
 
 const hasVideo = (items?: Item[] | null) => !!items?.some(({ type }) => type === 'video');
 
@@ -170,7 +170,9 @@ function itemIn(content: unknown, id: string, types: Item['type'][]): Item {
   const item = itemsOf(content).find(({ media_id, type, state }) => media_id === id && types.some((one) => one === type) && state === 'success');
   const what = types.includes('video') ? 'picture or video' : 'picture';
   if (!item) throw new Error(`The project has no finished ${what} with the media id ${JSON.stringify(id)}. flow_assets lists them, and flow_upload adds one`);
-  return { id, type: item.type as Item['type'], title: item.title, thumbnail: thumbnailOf(content, id) };
+  // Flow's page counts 30 frames a second for an uploaded video, whatever it has, and 24 for one that Flow made
+  const rate = item.type === 'video' ? { rate: isUpload(content, id) ? 30 : 24 } : {};
+  return { id, type: item.type as Item['type'], title: item.title, thumbnail: thumbnailOf(content, id), ...rate };
 }
 
 const PICKER = 'flow-add-menu-popover-content';

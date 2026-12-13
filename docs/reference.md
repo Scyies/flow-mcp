@@ -183,7 +183,7 @@ an item from another project is an error. Two pictures with the same title are m
 **Editing a video.** With a finished video of the project in `references`, for `type: video`, Flow always edits that video. It can't
 use one only as an example for a new video. The edit is a new item in the project, and the first video stays as it was.
 
-- Up to 5 pictures can go with the video (see The price of an edit), such as "Replace the cube with the object of {{2}}". A second
+- Pictures can go with the video (see The price of an edit for how many), such as "Replace the cube with the object of {{2}}". A second
   video, a `start_frame` and a `length` can't. `model` is needed, and must be the one that edits. `resolution` and `count` work as for a new video.
 - `{{n}}` counts every item of `references`, the video too. A pointer to the video itself is an error, as Flow drops it from the
   prompt: describe the video in words, such as "the video" or what is seen in it.

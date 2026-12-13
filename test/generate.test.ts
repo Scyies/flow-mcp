@@ -131,7 +131,7 @@ const editedVideo = (cut: unknown = threeSeconds, pictures: string[] = []): unkn
   null, null, null, pictures.length ? pictures.map((id) => [null, id]) : null, null, null, null, [4],
 ];
 const edits = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'jIps6');
-const anEdit = { ...aVideo, use: 'edit' as const, procedure: 'jIps6', models: ['macaron_cookie_edit_360p'], ratio: 2, resolution: 4, video: { id: own, start: 0, end: 3, seconds: 3 } };
+const anEdit = { ...aVideo, use: 'edit' as const, procedure: 'jIps6', models: ['macaron_cookie_edit_360p'], ratio: 2, resolution: 4, references: [] as string[], video: { id: own, start: 0, end: 3, seconds: 3, rate: 24 } };
 const withTwo = { ...anEdit, references: [id, project] };
 
 test('lets an edit out with exactly the video, its seconds and the pictures, and with our job id', () => {
@@ -145,7 +145,8 @@ test('lets an edit out with exactly the video, its seconds and the pictures, and
 });
 
 test('lets an edit out with each form in which Flow writes the seconds', () => {
-  for (const [first, last, from, to, start, end, seconds] of [
+  for (const [first, last, from, to, start, end, seconds, rate = 30] of [
+    [0, 72, [], [3], 0, 3, 3, 24],
     [0, 90, [], [3], 0, 3.019, 3],
     [0, 102, [], [3, 400000000], 0, 3.4, 3],
     [0, 315, [], [10, 500000000], 0, 10.5, 10],
@@ -154,18 +155,19 @@ test('lets an edit out with each form in which Flow writes the seconds', () => {
     [165, 263, [5, 500000000], [8, 766666667], 5.5, 8.75, 3],
     [698, 810, [23, 266666667], [27], 23.25, 27, 3],
     [15, 105, [null, 500000000], [3, 500000000], 0.5, 3.5, 3], // not recorded: how Flow leaves out a 0 in front of another number
-    [63, 153, [2, 100000000], [5, 100000000], 2.1, 5.1, 3], // 5.1 - 2.1 is under 3 for a computer
-  ] as [number, number, unknown, unknown, number, number, number][])
-    claim(edits(editedVideo(cutOf(first, last, from, to))), { ...anEdit, video: { id: own, start, end, seconds } });
+    [63, 153, [2, 100000000], [5, 100000000], 2.1, 5.1, 3], // not recorded: 5.1 - 2.1 is under 3 for a computer
+    [0, 125, [], [4, 150000000], 0, 4.15, 4], // not recorded: Flow rounds the frames, so they can be half of one off
+  ] as [number, number, unknown, unknown, number, number, number, number?][])
+    claim(edits(editedVideo(cutOf(first, last, from, to))), { ...anEdit, video: { id: own, start, end, seconds, rate } });
 });
 
 // The model has one name for each resolution, whatever the seconds are, so only the seconds in the request tell its price
 test('stops an edit whose whole seconds are not those of the quote', () => {
   for (const [end, name] of [[4, '4'], [15, '15'], [2, '2']] as const)
-    assert.throws(() => claim(edits(editedVideo(cutOf(0, end * 24, [], [end]))), { ...anEdit, video: { id: own, start: 0, end, seconds: 3 } }), new RegExp(`${name} whole seconds.*not the 3 of the quote`));
+    assert.throws(() => claim(edits(editedVideo(cutOf(0, end * 24, [], [end]))), { ...anEdit, video: { id: own, start: 0, end, seconds: 3, rate: 24 } }), new RegExp(`${name} whole seconds.*not the 3 of the quote`));
   // Within the 0.05 s, and all the same another price
-  assert.throws(() => claim(edits(editedVideo(cutOf(0, 96, [], [4]))), { ...anEdit, video: { id: own, start: 0, end: 3.98, seconds: 3 } }), /4 whole seconds/);
-  assert.throws(() => claim(edits(editedVideo(cutOf(1, 73, [null, 41666667], [3]))), { ...anEdit, video: { id: own, start: 0, end: 3, seconds: 3 } }), /2 whole seconds/);
+  assert.throws(() => claim(edits(editedVideo(cutOf(0, 96, [], [4]))), { ...anEdit, video: { id: own, start: 0, end: 3.98, seconds: 3, rate: 24 } }), /4 whole seconds/);
+  assert.throws(() => claim(edits(editedVideo(cutOf(1, 72, [null, 41666667], [3]))), { ...anEdit, video: { id: own, start: 0, end: 3, seconds: 3, rate: 24 } }), /2 whole seconds/);
 });
 
 const twoPictures = editedVideo(threeSeconds, [id, project]);
@@ -173,7 +175,7 @@ for (const [name, output, problem, asked] of [
   ['another video', twoPictures.with(0, threeSeconds.with(1, id)), /the video 123E4567-E89B-42D3-A456-426614174004, which is not the one/],
   ['no video', twoPictures.with(0, null), /no video where it was/],
   ['another start', twoPictures.with(0, cutOf(2, 74, [null, 83333333], [3, 83333333])), /0\.083\d* to 3\.083\d* s of the video, not 0 to 3/],
-  ['only another start', twoPictures.with(0, cutOf(2, 90, [null, 83333333], [3, 750000000])), /0\.083\d* to 3\.75 s of the video, not 0 to 3\.75/, { video: { id: own, start: 0, end: 3.75, seconds: 3 } }],
+  ['only another start', twoPictures.with(0, cutOf(2, 90, [null, 83333333], [3, 750000000])), /0\.083\d* to 3\.75 s of the video, not 0 to 3\.75/, { video: { id: own, start: 0, end: 3.75, seconds: 3, rate: 24 } }],
   ['another end', twoPictures.with(0, cutOf(0, 74, [], [3, 83333333])), /0 to 3\.083\d* s of the video, not 0 to 3/],
   ['all of a longer video', twoPictures.with(0, cutOf(0, 360, [], [15])), /0 to 15 s of the video, not 0 to 3/],
   ['no end', twoPictures.with(0, cutOf(0, 72, [], null)), /of the video, not 0 to 3/],
@@ -182,7 +184,11 @@ for (const [name, output, problem, asked] of [
   ['more nanoseconds than a second has', twoPictures.with(0, cutOf(0, 72, [], [2, 1000000000])), /of the video, not 0 to 3/],
   ['the frames of 10 s', twoPictures.with(0, cutOf(0, 240, [], [3])), /the frames 0 to 240/],
   ['a first frame that is not the start', twoPictures.with(0, cutOf(24, 72, [], [3])), /the frames 24 to 72/],
-  ['frames of two rates', twoPictures.with(0, cutOf(120, 240, [5], [8])), /the frames 120 to 240/, { video: { id: own, start: 5, end: 8, seconds: 3 } }],
+  ['the frames of an uploaded video', twoPictures.with(0, cutOf(0, 90, [], [3])), /the frames 0 to 90/],
+  ['one frame more', twoPictures.with(0, cutOf(0, 73, [], [3])), /the frames 0 to 73/],
+  ['one frame later', twoPictures.with(0, cutOf(1, 72, [], [3])), /the frames 1 to 72/],
+  ['a frame before the first', twoPictures.with(0, cutOf(-1, 72, [], [3])), /the frames -1 to 72/],
+  ['half a frame', twoPictures.with(0, cutOf(0.5, 72, [], [3])), /the frames 0.5 to 72/],
   ['no frames', twoPictures.with(0, cutOf(null, null, [], [3])), /the frames/],
   ['no first frame', twoPictures.with(0, cutOf(null, 72, [], [3])), /the frames null to 72/],
   ['something next to the video', twoPictures.with(0, threeSeconds.with(0, ['unasked'])), /something attached/],
@@ -300,10 +306,10 @@ for (const [name, parts, pictures] of [
   });
 
 test('a pointer in an edit counts the video too, and Flow\'s list of pictures does not have it', () => {
-  // 10-paid-edit: the video first, and a mention of the first of two pictures
+  // 04-pointer-video-first: the video first, and a mention of the first of two pictures
   const items = [{ ...titled[2], type: 'video' as const }, titled[0], titled[1]];
   const parts = partsOf('Replace the cube with {{2}}. Keep the rest.', 3);
-  const asked = { ...anEdit, prompt: inFlow(parts, items), references: orderOf([project, own, id], parts).filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3 } };
+  const asked = { ...anEdit, prompt: inFlow(parts, items), references: orderOf([project, own, id], parts).filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3, rate: 24 } };
   const text = [['Replace the cube with '], cup, [' . Keep the rest.']];
   const output = (parts: unknown[], ...pictures: string[]) => editedVideo(threeSeconds.with(1, project), pictures).with(1, [null, null, [parts]]);
   claim(edits(output(text, id, own)), asked);
@@ -425,16 +431,12 @@ test("takes the media ids from Flow's answer", () => {
   const forVideo = answer(['wrb.fr', 'YhhmEf', JSON.stringify([null, 500, [[own, null, null, ['Boat', [1], null, null, media[0], id]]], media.map((id) => [id, project, own])])]);
   assert.deepEqual(outcomeOf(forVideo, 'YhhmEf'), { state: 'submitted', media_ids: media });
 });
-test("takes the media ids of an edit from either place where Flow's answers have them, and settles nothing with any other", () => {
-  const media = ['123e4567-e89b-12d3-a456-426614174002'];
-  const made = media.map((id) => [id, project, own]);
-  const of = (content: unknown, procedure = 'jIps6') => outcomeOf(answer(['wrb.fr', procedure, JSON.stringify(content)]), procedure);
-  assert.deepEqual(of([null, 500, [[own]], made]), { state: 'submitted', media_ids: media });
-  assert.deepEqual(of([made, []]), { state: 'submitted', media_ids: media });
-  for (const other of [[null, 500, made], [null, 500, [], []], [[['no id']], null, null, [['no id']]], { media }, [null, made]]) assert.deepEqual(of(other), { state: 'clicked' }, JSON.stringify(other));
-  // The other kinds keep the one place that was seen for them
-  assert.deepEqual(of([made, []], 'MZZa6b'), { state: 'clicked' });
-  assert.deepEqual(of([null, 500, [], made], 'Z9cAtf'), { state: 'clicked' });
+test("takes the media ids of an edit from where another video has them, and settles nothing with any other", () => {
+  const made = [['123e4567-e89b-12d3-a456-426614174002', project, own]];
+  const of = (content: unknown) => outcomeOf(answer(['wrb.fr', 'jIps6', JSON.stringify(content)]), 'jIps6');
+  assert.deepEqual(of([null, 500, [[own]], made]), { state: 'submitted', media_ids: [made[0][0]] });
+  // In any other place it can be the video that was edited. The job id finds the edit without it
+  for (const other of [[made, []], [null, 500, made], [null, 500, [], []], { made }, [null, made]]) assert.deepEqual(of(other), { state: 'clicked' }, JSON.stringify(other));
 });
 test("an error in Flow's answer is a refusal", () => {
   assert.deepEqual(outcomeOf(answer(['wrb.fr', 'Z9cAtf', null, null, null, [3, null, [['PUBLIC_ERROR']]]]), 'Z9cAtf'), {
@@ -759,18 +761,18 @@ for (const [name, options, limits, problem] of [
   });
 
 // Flow's price list for an edit: two names, and the same table with each (see test/quote.test.ts)
-const quotedEdit = (): Quoted => {
+const quotedEdit = (part = {}, rate = 24): Quoted => {
   const table = [[[3, 3, 4], [null, 3]], [[3, 10, 4], [null, 10]]];
   const use = (id: string, resolution: number) => Object.assign([], { 0: id, 4: [[3, [[null, 0]]]], 7: [[[[1, 6, 18, 19, 20]]]], 9: 5, 23: [[resolution]], 25: [table] });
   const item = (id: string, type: 'image' | 'video') => ({ id, type, title: 'cup', thumbnail: 'x' });
   return {
-    quote: { total_credits: 3, type: 'video', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: '360p', length: 3, count: 1, edit: true, video_start: 0, video_end: 3 },
+    quote: { total_credits: 3, type: 'video', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: '360p', length: 3, count: 1, edit: true, video_start: 0, video_end: 3, ...part },
     prices: { plan: 3, models: [Object.assign([], { 4: [['Omni 1.2 Flash', [use('macaron_cookie_edit', 1), use('macaron_cookie_edit_360p', 4)]]] })] },
-    references: [item(id, 'image'), item(own, 'video'), item(project, 'image')],
+    references: [item(id, 'image'), { ...item(own, 'video'), rate }, item(project, 'image')],
   };
 };
 const editCall: GenerateArgs = { ...call, type: 'video', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: '360p', references: [id, own, project], max_credits: 3, key: 'an edit' };
-const startEdit = (tab: never, args: Partial<GenerateArgs> = {}) => start(cfg, { ...editCall, ...args }, tab, quotedEdit(), signal, () => {});
+const startEdit = (tab: never, args: Partial<GenerateArgs> = {}, quoted = quotedEdit()) => start(cfg, { ...editCall, ...args }, tab, quoted, signal, () => {});
 
 test('an edit needs no length, and only the request with its video, seconds and pictures leaves', async () => {
   const { tab, sent } = flowTab({ clicked: ({ send }) => void send(edits(twoPictures), 'jIps6') });
@@ -782,6 +784,14 @@ test('an edit needs no length, and only the request with its video, seconds and 
   const longer = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(0, 240, [], [10]))), 'jIps6').catch(() => {}) });
   await assert.rejects(startEdit(longer.tab), /0 to 10 s of the video, not 0 to 3.*Nothing was started, and the key can be used again/);
   assert.deepEqual([longer.sent.includes('jIps6'), readGeneration(cfg, 'an edit')], [false, null]);
+  // The seconds and the rate of the request are checked against those of the quote and of the project
+  const part = { video_start: 5.5, video_end: 8.75 };
+  const asQuoted = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(132, 210, [5, 500000000], [8, 750000000]))), 'jIps6') });
+  assert.equal((await startEdit(asQuoted.tab, {}, quotedEdit(part))).state, 'submitted');
+  dropGeneration(cfg, 'an edit');
+  const uploaded = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(165, 263, [5, 500000000], [8, 766666667]))), 'jIps6') });
+  assert.equal((await startEdit(uploaded.tab, {}, quotedEdit(part, 30))).state, 'submitted');
+  dropGeneration(cfg, 'an edit');
   await assert.rejects(startEdit(flowTab().tab, { resolution: undefined }), /Give the resolution too: Flow shows 360p/);
   await assert.rejects(startEdit(flowTab().tab, { max_credits: 2 }), /costs 3 credits, and max_credits is 2/);
   assert.equal(readGeneration(cfg, 'an edit'), null);
