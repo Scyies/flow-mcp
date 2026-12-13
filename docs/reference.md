@@ -158,15 +158,17 @@ page checks before the request leaves that this picture is in it, and no other.
 
 `references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a product
 that must stay the same. Flow gets them in the order given, and the same check covers them. How many it takes depends on the
-model and comes from Flow's price list. More is an error that says how many, before any picture is attached. A model without
-a reference price is an error too. A video in `references` is not supported yet.
+model and comes from Flow's price list. More is an error that says how many, before any picture is attached. A model that has
+no price with references, or none for this length and resolution, is an error too. A video in `references` is not supported yet.
 
 For a video, the server chooses Flow's Elements mode, called Ingredients in English, and puts the earlier settings back
 afterwards. Its quote is the total that Flow shows, checked against the price list for pictures to video.
 `start_frame` and `references` use different video modes and cannot be used together. The same id twice, an unknown id or
 an item from another project is an error. Two pictures with the same title are matched by their thumbnails.
 
-For a video, positions such as "image 2" are not reliable. Describe what the reference picture contributes to the clip.
+For an image, the prompt can name the pictures by their order: say what to take from which one, such as "the cup from image 2".
+For a video that order is not reliable, and the wrong picture can be used. Describe the thing in the picture instead, such as
+"the green bottle".
 
 `key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. When a call
 fails or times out, call again with the same key and the same arguments: it looks in the project for what the first call has
