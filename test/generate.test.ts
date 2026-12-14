@@ -882,6 +882,15 @@ test('a page that is busy for some seconds before the click gets its click all t
   assert.deepEqual([state, record, sent.includes('Z9cAtf')], ['submitted', 'submitted', true]);
 });
 
+test('a page that was busy for too long leaves no time for the click, so nothing is started and the key has no record', async () => {
+  let time = 11_000;
+  let clicks = 0;
+  const { tab, sent } = flowTab({ left: () => time, unrouted: () => void (time = 6_000), clicked: () => clicks++ });
+  const { error, noted, record, hadRecord } = await startOn(tab);
+  assert.match(error!, /^Too little of the call's time was left to click and see Flow's answer\. Nothing was started, and the key can be used again$/);
+  assert.deepEqual([clicks, hadRecord, noted, record, sent.includes('Z9cAtf')], [0, true, undefined, undefined, false]);
+});
+
 for (const moment of ['typed', 'balance', 'tried', 'unrouted'] as const)
   test(`a person's start is stopped and ends the call without a record (${moment})`, async () => {
     let clicks = 0;

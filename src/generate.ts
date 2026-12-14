@@ -215,7 +215,7 @@ export async function isEmptied(page: Page, typed: Part[]): Promise<boolean> {
 /** An error when the client gave up, or when the time before the tab's limit is too short for a click. */
 function requireTime({ left }: Pick<FlowTab, 'left'>, signal: AbortSignal): void {
   if (signal.aborted) throw new Error(ABORTED);
-  if (left() < LEAST_MS) throw new Error("Too little of the call's time was left to click and see Flow's answer");
+  if (left() < LEAST_MS) throw new Error(TOO_LATE);
 }
 
 const EMPTIED = "Flow's prompt box was emptied during the call, so someone most likely used the window";
@@ -492,6 +492,7 @@ const LEAST_MS = 2 * CLICK_MS;
 const END_MS = 2_000;
 const NO_REQUEST = "The server saw no request of Flow's page after the click";
 const ABORTED = 'The call or the session ended before the click';
+const TOO_LATE = "Too little of the call's time was left to click and see Flow's answer";
 
 /**
  * Lets this one generation out, clicks once, and waits for Flow's answer, never past the tab's time limit. The key has its
@@ -526,8 +527,9 @@ export async function click(tab: Pick<FlowTab, 'page' | 'labels' | 'left' | 'ext
       const armed = (window as any).flowGeneration as Armed;
       if (armed.state === 'held') Object.assign(armed, box.textContent?.trim() ? { state: 'ready' } : { state: 'stopped', reason });
     };
-    await promptBox(page).evaluate(letOut, EMPTIED, { timeout: CLICK_MS }); // Flow's page can be busy for some seconds
+    await promptBox(page).evaluate(letOut, EMPTIED, { timeout: CLICK_MS }); // the page can be busy for some seconds
     if (signal.aborted) await stop(ABORTED);
+    else if (left() < CLICK_MS + END_MS) await stop(TOO_LATE);
     // A person can have clicked in the window meanwhile, or the click can fail and have worked all the same. The page knows
     if ((await look()).state === 'ready') await buttonIn(tab).click({ timeout: CLICK_MS }).catch(() => {});
     const isWaiting = ({ state }: Armed) => state === 'ready' || state === 'sent';
