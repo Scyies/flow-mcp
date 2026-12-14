@@ -8,8 +8,8 @@ import { readAccount, sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
-import { inFlow, orderOf, partsOf, type FlowPart, type Part } from './prompt.ts';
-import { onlyReads, pickItem, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings, type Use } from './quote.ts';
+import { inFlow, mentionedIn, orderOf, partsOf, voiceId, type FlowPart, type Part } from './prompt.ts';
+import { mentionIdOf, onlyReads, pickItem, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -36,7 +36,7 @@ export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, 
     if (known) requireSame(known, askedOf(args));
     else {
       requireComposable(args);
-      partsOf(args.prompt, args.references?.length ?? 0);
+      partsIn(args);
     }
     return await turn(() => generate(cfg, args, signal));
   } catch (err) {
@@ -47,18 +47,19 @@ export async function flowGenerate(cfg: FlowConfig, args: GenerateArgs, { turn, 
 
 const askedOf = ({ max_credits, key, ...rest }: GenerateArgs): Asked => ({ ...rest, resolution: rest.resolution ?? null, length: rest.length ?? null });
 
+const partsIn = ({ prompt, references, voices }: Pick<Asked, 'prompt' | 'references' | 'voices'>) => partsOf(prompt, references?.length ?? 0, voices);
+
 async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal) {
   const asked = askedOf(args);
   const known = readGeneration(cfg, args.key);
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
   try {
-    const { prompt, references } = asked;
-    const parts = partsOf(prompt, references?.length ?? 0);
+    const parts = partsIn(asked);
     return await withComposer(
       cfg,
       args,
-      references?.filter((_, i) => parts.some((part) => part.kind === 'references' && part.at === i)),
+      [...mentionedIn(parts, 'references', asked.references), ...mentionedIn(parts, 'voices', asked.voices?.map(voiceId))],
       (tab, quoted) => start(cfg, args, tab, quoted, signal, (record) => void (mine = record)),
       (page) => page.addInitScript({ content: `(${watchGenerations})(${JSON.stringify(HARMLESS)}, ${claim})` }),
     );
@@ -82,7 +83,7 @@ export async function start(
 ) {
   const { max_credits, key } = args;
   const asked = askedOf(args);
-  const parts = partsOf(asked.prompt, asked.references?.length ?? 0);
+  const parts = partsIn(asked);
   for (const name of ['resolution', 'length'] as const)
     if (asked[name] === null && quoted.quote[name] !== null && !(name === 'length' && quoted.quote.edit)) // an edit has the length of its video
       throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
@@ -178,21 +179,14 @@ async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
 async function compose(tab: FlowTab, parts: Part[], quoted: Quoted, signal: AbortSignal): Promise<number> {
   const { page } = tab;
   let typed = 0;
-  // A person's click empties the box. Flow's request can stay away then: it asks for a token first, and that can't leave either
-  const isEmptied = async () => {
-    const before = parts.slice(0, typed);
-    const mentions = before.filter((part) => part.kind !== 'text').length;
-    if (!mentions && !before.some((part) => part.kind === 'text' && part.text.trim())) return false;
-    const isWhole = (box: Element, mentions: number) => !!box.textContent?.trim() && box.querySelectorAll('[data-mention-id]').length >= mentions;
-    return !(await promptBox(page).evaluate(isWhole, mentions, { timeout: 1_000 }).catch(() => true));
-  };
+  const isGone = () => isEmptied(page, parts.slice(0, typed));
   try {
     await hold(page);
     while (typed < parts.length) {
       requireTime(tab, signal);
       await typePart(tab, parts, typed, quoted);
       typed++;
-      if (await isEmptied()) throw new Error('What was typed before is gone');
+      if (await isGone()) throw new Error('What was typed before is gone');
     }
     const credits = await readCredits(page);
     await requireClickable(tab, signal);
@@ -201,10 +195,21 @@ async function compose(tab: FlowTab, parts: Part[], quoted: Quoted, signal: Abor
     if (page.isClosed()) throw err;
     // A person who used the window can be why the rest went wrong
     const problem = (err as Error).message.split('\n')[0];
-    const why = (await isEmptied()) ? `${EMPTIED}. ${problem}` : problem;
+    const why = (await isGone()) ? `${EMPTIED}. ${problem}` : problem;
     const reason = (await page.evaluate(whyNotHeld).catch(() => null)) ?? why;
     throw new Error(`${reason}. Nothing was started, and the key can be used again`);
   }
+}
+
+/**
+ * Whether the prompt box has lost what was typed. A person's click empties it. Flow's request can stay away then: it asks
+ * for a token first, and that can't leave either.
+ */
+export async function isEmptied(page: Page, typed: Part[]): Promise<boolean> {
+  const mentions = typed.filter((part) => part.kind !== 'text').length;
+  if (!mentions && !typed.some((part) => part.kind === 'text' && part.text.trim())) return false;
+  const isWhole = (box: Element, mentions: number) => !!box.textContent?.trim() && box.querySelectorAll('[data-mention-id]').length >= mentions;
+  return !(await promptBox(page).evaluate(isWhole, mentions, { timeout: 1_000 }).catch(() => true));
 }
 
 /** An error when the client gave up, or when the time before the tab's limit is too short for a click. */
@@ -216,8 +221,8 @@ function requireTime({ left }: Pick<FlowTab, 'left'>, signal: AbortSignal): void
 const EMPTIED = "Flow's prompt box was emptied during the call, so someone most likely used the window";
 const promptBox = (page: Page) => page.locator('flow-prompt-box [role=textbox]');
 
-/** Types one part of the prompt: a text, or the mention of a picture for a pointer. `claim` checks all of it in the request. */
-async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, quoted: Pick<Quoted, 'references'>): Promise<void> {
+/** Types one part of the prompt: a text, or the mention of a picture or a voice for a pointer. `claim` checks all of it in the request. */
+async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, quoted: Quoted): Promise<void> {
   const part = parts[i];
   const box = promptBox(page);
   if (i === 0) {
@@ -242,10 +247,9 @@ async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, part
   if (before?.kind === 'text' && !/[ \n]$/.test(before.text)) await page.keyboard.insertText(' ');
   await page.keyboard.type('@');
   const item = quoted[part.kind][part.at];
-  const { id, title } = item;
   await pickItem(page, labels, item);
   const earlier = parts.slice(0, i).filter((other) => other.kind === part.kind && other.at === part.at).length;
-  await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
+  await shown(box.locator(`[data-mention-id="${mentionIdOf(item)}"]`).nth(earlier), `the mention of ${JSON.stringify(item.title)} in the prompt`, THIS_FILE);
 }
 
 /**
@@ -299,6 +303,8 @@ type Armed = {
   frame?: string;
   /** The media ids of the reference pictures, in the order that Flow sends them. */
   references?: string[];
+  /** The ids of the voices, in the order that Flow sends them. */
+  voices?: string[];
   /** The video that Flow edits, the part of it that was quoted, the whole seconds that the price is for, and its frames a second. */
   video?: { id: string; start: number; end: number; seconds: number; rate: number };
   /** Flow's numbers for the ratio and the resolution, as far as they are known. */
@@ -311,7 +317,7 @@ type Armed = {
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
 function armedFor(id: string, { type, project, count, start_frame: frame, references, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
-  const { quote, prices, references: items } = quoted;
+  const { quote, prices, references: items, voices } = quoted;
   const use = useOf(type, { start_frame: frame, references: items });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
@@ -320,8 +326,8 @@ function armedFor(id: string, { type, project, count, start_frame: frame, refere
   // What was asked for, and only for what was left out where the handles stood
   const video = edited && { id: edited.id, start: video_start ?? quote.video_start!, end: video_end ?? quote.video_end!, seconds: quote.length!, rate: edited.rate! };
   // A pointer counts the video too, but Flow has it in another place than the pictures
-  const order = references && orderOf(references, parts).filter((id) => id !== edited?.id);
-  return { id, use, procedure: START[use], type, frame, references: order, video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
+  const order = references && orderOf(references, parts, 'references').filter((id) => id !== edited?.id);
+  return { id, use, procedure: START[use], type, frame, references: order, voices: orderOf(voices.map(({ id }) => id), parts, 'voices'), video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
 }
 
 /**
@@ -370,7 +376,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
  * Checks Flow's request for a generation against what was asked for, and puts our id in the place of the page's own. Runs
  * in the page, so it can use nothing from this file. An error stops the request.
  */
-export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, video, ratio, resolution }: Omit<Armed, 'state'>): string {
+export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, voices, video, ratio, resolution }: Omit<Armed, 'state'>): string {
   const must = (is: boolean, what: string) => {
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
@@ -388,8 +394,8 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
     imageFromReferences: { prompt: 8, model: 5, ratio: 4 },
     video: { prompt: 0, model: 1, ratio: 2 },
     videoFromFrame: { prompt: 0, model: 1, ratio: 2 },
-    videoFromReferences: { prompt: 0, pictures: 1, model: 2, ratio: 3, ids: 5, resolution: 11 },
-    edit: { video: 0, prompt: 1, model: 2, ratio: 3, ids: 4, pictures: 8, resolution: 12 },
+    videoFromReferences: { prompt: 0, pictures: 1, model: 2, ratio: 3, ids: 5, voices: 7, resolution: 11 },
+    edit: { video: 0, prompt: 1, model: 2, ratio: 3, ids: 4, pictures: 8, voices: 9, resolution: 12 },
   }[use];
   must(calls[0][0][0] === procedure, 'another procedure');
   must(at.pictures === undefined || request.length === 3, `${request.length} fields, not 3`);
@@ -442,9 +448,10 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
     if (at.pictures !== undefined) {
       const sentPictures = output[at.pictures] ?? null;
       must(same(sentPictures, references?.length ? references.map((id) => [null, id]) : null), `the pictures ${JSON.stringify(sentPictures)}, which are not those that were asked for`);
+      const sentVoices = output[at.voices] ?? null;
+      must(same(sentVoices, voices?.length ? voices.map((id) => [id]) : null), `the voices ${JSON.stringify(sentVoices)}, which are not those that were asked for`);
       const ids = output[at.ids]; // two ids of Flow's page
       must(ids?.length === 6 && ids.every((value: unknown, i: number) => (i < 4 ? value === null : isId(value))), 'something attached to the prompt');
-      // Such as the voices, which are in field 9 of an edit and in field 7 of pictures to video
       const known: number[] = Object.values(at);
       must(output.every((value: unknown, i: number) => known.includes(i) || value === null), 'something attached to the prompt');
       // The resolution is last, and Flow leaves it out for 720p (1)

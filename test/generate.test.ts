@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, click, flowGenerate, hold, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
+import { claim, click, flowGenerate, hold, isEmptied, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import { inFlow, orderOf, partsOf, type FlowPart } from '../src/prompt.ts';
 import { onlyReads, planCut, wholeSeconds, type Quoted } from '../src/quote.ts';
@@ -100,7 +100,7 @@ for (const [name, output, asked, problem] of [
   ['another count', referencedVideo(own, id, project), { ...aReferencedVideo, count: 2 }, /outputs, not 2/],
   ['another project', referencedVideo(own, id, project), { ...aReferencedVideo, project: own }, /another project/],
   ['a video', referencedVideo(own).with(1, [[null, own, 0, 90, null, [], [3]]]), withOnePicture, /the pictures/],
-  ['a voice', referencedVideo(own, id, project).with(7, [['charon']]), aReferencedVideo, /something attached/],
+  ['a voice', referencedVideo(own, id, project).with(7, [['charon']]), aReferencedVideo, /the voices \[\["charon"\]\], which are not those/],
   ['a voice in the place of the ids', referencedVideo(own, id, project).with(5, [['charon']]), aReferencedVideo, /something attached/],
   ['a voice next to the ids', referencedVideo(own, id, project).with(5, [['charon'], null, null, null, id, own]), aReferencedVideo, /something attached/],
   ['a video after the ids', referencedVideo(own, id, project).with(5, [null, null, null, null, id, own, [null, own, 0, 90]]), aReferencedVideo, /something attached/],
@@ -250,7 +250,7 @@ for (const [name, output, problem, asked] of [
   ['another ratio', twoPictures.with(3, 1), /another ratio/],
   ['another resolution', twoPictures.with(12, [1]), /another resolution/],
   ['no resolution at 360p', twoPictures.slice(0, 9), /another resolution/],
-  ['a voice', twoPictures.with(9, [['charon']]), /something attached/],
+  ['a voice', twoPictures.with(9, [['charon']]), /the voices \[\["charon"\]\], which are not those/],
   ['no ids', twoPictures.with(4, null), /something attached/],
   ['something in the ids', twoPictures.with(4, [null, null, ['x'], null, id, own]), /something attached/],
   ...[5, 6, 7, 10, 11].map((at) => [`the empty field ${at} filled`, twoPictures.with(at, 1), /something attached/]),
@@ -275,7 +275,7 @@ test('stops an edit with something in a field next to its outputs, and pictures 
 // Real, from 2026-12-13, with other ids and titles: 10-paid-mention, 19-mention-order (o1, o3, o4) and 02-mentions (p1, p3)
 const titled = [{ id: own, title: 'cup 1.jpg' }, { id, title: 'bag 2.jpg' }, { id: project, title: 'hat 3.jpg' }].map((picture) => ({ ...picture, type: 'image' as const, thumbnail: 'x' }));
 const [cup, bag, hat] = titled.map(({ id, title }) => [null, [[id, title]]]);
-const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), { references: titled }), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length)) });
+const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), { references: titled, voices: [] }), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length), 'references') });
 const mentionedVideo = (parts: unknown[], ...pictures: string[]) => referencedVideos(referencedVideo(...pictures).with(0, [null, null, [parts]]));
 const mentionedImage = (parts: unknown[], ...pictures: string[]) => images(withPictures(...pictures).with(8, [parts]));
 const anImageOfThree = { ...anImage, use: 'imageFromReferences' as const };
@@ -310,7 +310,7 @@ for (const [text, count, problem] of [
   });
 
 test('a mention moves its picture to the end: first those without a pointer, then the others by their last one', () => {
-  const order = (text: string) => orderOf(['a', 'b', 'c'], partsOf(text, 3)).join('');
+  const order = (text: string) => orderOf(['a', 'b', 'c'], partsOf(text, 3), 'references').join('');
   assert.deepEqual(['x', '{{2}} {{1}}', '{{1}} {{3}} {{1}}', '{{3}}', '{{1}}{{2}}{{3}}'].map(order), ['abc', 'cba', 'bca', 'abc', 'abc']);
 });
 
@@ -355,7 +355,7 @@ test('a pointer in an edit counts the video too, and Flow\'s list of pictures do
   // 04-pointer-video-first: the video first, and a mention of the first of two pictures
   const items = [{ ...titled[2], type: 'video' as const }, titled[0], titled[1]];
   const parts = partsOf('Replace the cube with {{2}}. Keep the rest.', 3);
-  const asked = { ...anEdit, prompt: inFlow(parts, { references: items }), references: orderOf([project, own, id], parts).filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3, rate: 24 } };
+  const asked = { ...anEdit, prompt: inFlow(parts, { references: items, voices: [] }), references: orderOf([project, own, id], parts, 'references').filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3, rate: 24 } };
   const text = [['Replace the cube with '], cup, [' . Keep the rest.']];
   const output = (parts: unknown[], ...pictures: string[]) => editedVideo(threeSeconds.with(1, project), pictures).with(1, [null, null, [parts]]);
   claim(edits(output(text, id, own)), asked);
@@ -366,6 +366,92 @@ test('a pointer in an edit counts the video too, and Flow\'s list of pictures do
 test('stops a mention in a prompt without pointers', () => {
   assert.throws(() => claim(mentionedVideo([[prompt], cup], own, id, project), aReferencedVideo), /another prompt/);
   assert.throws(() => claim(mentionedVideo([[`${prompt} `]], own, id, project), aReferencedVideo), /another prompt/);
+});
+
+// MZZa6b and jIps6, 2026-12-13, with other ids and prompts: 10-paid-voices, 21-voice-order (w1, w2) and 01-mix-m7-m8-m9-m10
+const charon = { id: 'charon', type: 'voice' as const, title: 'Charon' };
+const aoede = { id: 'aoede', type: 'voice' as const, title: 'Aoede' };
+const kore = { id: 'kore', type: 'voice' as const, title: 'Kore' };
+const said = ({ id, title }: typeof charon) => [null, [null, [id, title]]];
+const spoken = (text: string, voices = [charon, aoede]) => {
+  const parts = partsOf(text, titled.length, voices.map(({ title }) => title));
+  return { prompt: inFlow(parts, { references: titled, voices }), references: orderOf(titled.map(({ id }) => id), parts, 'references'), voices: orderOf(voices.map(({ id }) => id), parts, 'voices') };
+};
+const asSent = (voices: string[]) => voices.map((id) => [id]);
+const spokenVideo = (parts: unknown[], voices: unknown, ...pictures: string[]) => referencedVideo(...pictures).with(0, [null, null, [parts]]).with(7, voices);
+
+test('lets voices out in the order of their last pointer, those without one first', () => {
+  const order = (text: string) => spoken(text, [charon, aoede, kore]).voices.join(' ');
+  assert.deepEqual(['x', '{{Aoede}} {{Charon}}', '{{Charon}} {{Kore}} {{Charon}}', '{{Aoede}}'].map(order), ['charon aoede kore', 'kore aoede charon', 'aoede kore charon', 'charon kore aoede']);
+  // w1: both with a pointer, in reverse order. w2: only one has a pointer
+  const both = [['First '], said(aoede), ['  then '], said(charon), [' ']];
+  claim(referencedVideos(spokenVideo(both, asSent(['aoede', 'charon']), own, id, project)), { ...aReferencedVideo, ...spoken('First {{Aoede}} then {{Charon}}') });
+  claim(referencedVideos(spokenVideo([['First '], said(charon), [' ']], asSent(['aoede', 'charon']), own, id, project)), { ...aReferencedVideo, ...spoken('First {{Charon}}') });
+  // Without a pointer, and pictures and voices next to each other
+  claim(referencedVideos(spokenVideo([[prompt]], asSent(['charon', 'aoede']), own, id, project)), { ...aReferencedVideo, ...spoken(prompt) });
+  const mixed = [cup, [' '], said(charon), [' '], bag, [' '], said(charon), [' ']];
+  claim(referencedVideos(spokenVideo(mixed, asSent(['aoede', 'charon']), project, own, id)), { ...aReferencedVideo, ...spoken('{{1}}{{charon}}{{2}}{{CHARON}}') });
+  // Veo at 720p, where the output ends with the voices
+  const veo = spokenVideo([[prompt]], asSent(['charon']), own).slice(0, 8).with(2, 'veo_3_1_r2v_lite');
+  claim(referencedVideos(veo), { ...withOnePicture, voices: ['charon'], models: ['veo_3_1_r2v_lite'], resolution: 1 });
+});
+
+const withVoices = editedVideo(threeSeconds, [id, project]).with(9, asSent(['charon', 'aoede']));
+test('lets an edit out with its voices', () => {
+  claim(edits(withVoices), { ...withTwo, voices: ['charon', 'aoede'] });
+  claim(edits(editedVideo().with(9, asSent(['charon']))), { ...anEdit, voices: ['charon'] });
+  claim(edits(editedVideo().with(9, asSent(['charon'])).slice(0, 10).with(2, 'macaron_cookie_edit')), { ...anEdit, voices: ['charon'], models: ['macaron_cookie_edit'], resolution: 1 });
+});
+
+// The same wrong voices in both requests: field 7 of pictures to video, and field 9 of an edit
+const twoVoices = referencedVideo(own, id, project).with(7, asSent(['charon', 'aoede']));
+for (const [name, voices] of [
+  ['another voice', asSent(['charon', 'kore'])],
+  ['another order of the voices', asSent(['aoede', 'charon'])],
+  ['a voice missing', asSent(['charon'])],
+  ['no voices', null],
+  ['an empty list of voices', []],
+  ['a voice more', asSent(['charon', 'aoede', 'kore'])],
+  ['a voice twice', asSent(['charon', 'charon'])],
+  ['a voice in another form', [['charon', 'x'], ['aoede']]],
+  ['a voice by its name', [['Charon'], ['aoede']]],
+] as [string, unknown][])
+  test(`stops a request with ${name}`, () => {
+    const asked = { voices: ['charon', 'aoede'] };
+    claim(referencedVideos(twoVoices), { ...aReferencedVideo, ...asked });
+    assert.throws(() => claim(referencedVideos(twoVoices.with(7, voices)), { ...aReferencedVideo, ...asked }), /the voices .*, which are not those that were asked for/);
+    assert.throws(() => claim(edits(withVoices.with(9, voices)), { ...withTwo, ...asked }), /the voices .*, which are not those that were asked for/);
+  });
+
+test('stops a voice in another field than its own', () => {
+  const asked = { voices: ['charon'] };
+  const [one, another] = [referencedVideo(own, id, project), editedVideo(threeSeconds, [id, project])];
+  for (const at of [4, 6, 8, 9, 10]) {
+    assert.throws(() => claim(referencedVideos(one.with(at, asSent(['charon']))), { ...aReferencedVideo, ...asked }), /the voices null|something attached/, `${at}`);
+    assert.throws(() => claim(referencedVideos(one.with(7, asSent(['charon'])).with(at, asSent(['aoede']))), { ...aReferencedVideo, ...asked }), /something attached/, `${at}`);
+  }
+  for (const at of [5, 6, 7, 10, 11]) {
+    assert.throws(() => claim(edits(another.with(at, asSent(['charon']))), { ...withTwo, ...asked }), /the voices null|something attached/, `${at}`);
+    assert.throws(() => claim(edits(another.with(9, asSent(['charon'])).with(at, asSent(['aoede']))), { ...withTwo, ...asked }), /something attached/, `${at}`);
+  }
+});
+
+test('stops a mention of another voice, one under another name or as a picture, and one without the voice in the list', () => {
+  const asked = { ...aReferencedVideo, ...spoken('Say it as {{Charon}} now', [charon]) };
+  const parts = (mention: unknown) => [['Say it as '], mention, ['  now']];
+  const sentWith = (mention: unknown, voices: unknown = asSent(['charon'])) => claim(referencedVideos(spokenVideo(parts(mention), voices, own, id, project)), asked);
+  sentWith(said(charon));
+  for (const wrong of [said(aoede), [null, [null, ['charon', 'Aoede']]], [null, [['charon', 'Charon']]], ['Charon'], cup]) assert.throws(() => sentWith(wrong), /another prompt/, JSON.stringify(wrong));
+  assert.throws(() => sentWith(said(charon), null), /the voices null/);
+  // A mention that nobody asked for
+  assert.throws(() => claim(referencedVideos(spokenVideo([[prompt], said(charon)], asSent(['charon']), own, id, project)), { ...aReferencedVideo, voices: ['charon'] }), /another prompt/);
+});
+
+test('a pointer to a voice is its name in any case, and one that is not in voices is an error that says to add it', () => {
+  const parts = partsOf('{{1}} says "Hi" as {{charon}}, then {{AOEDE}} and {{Charon}}', 1, ['Charon', 'aoede']);
+  assert.deepEqual(parts.filter(({ kind }) => kind !== 'text'), [{ kind: 'references', at: 0 }, { kind: 'voices', at: 0 }, { kind: 'voices', at: 1 }, { kind: 'voices', at: 0 }]);
+  for (const [text, voices] of [['{{Kore}}', ['Charon']], ['{{Charon}}', []], ['{{ Charon }}', ['Charon']], ['{{Charo}}', ['Charon']], ['{{Charon:}}', ['Charon']]] as const)
+    assert.throws(() => partsOf(text, 2, [...voices]), (error: Error) => error.message.includes(text) && /add its name to voices/.test(error.message) && /Nothing was started/.test(error.message), text);
 });
 
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
@@ -619,6 +705,24 @@ test('a used key with another part of the video is an error that says what diffe
   dropGeneration(cfg, generation.key);
 });
 
+test('a used key with other voices is an error that says what differs, also in another order or case', async () => {
+  const two = { ...generation.asked, type: 'video' as const, references: [own], voices: ['Charon', 'Aoede'] };
+  const { resolution, length, ...asked } = two;
+  const again = { ...asked, resolution: '2k', max_credits: 0, key: generation.key };
+  const turn: Call['turn'] = () => assert.fail('waited for the tab');
+  addGeneration(cfg, { ...generation, asked: two });
+  for (const voices of [['Charon', 'Kore'], ['Charon'], ['Aoede', 'Charon'], ['charon', 'Aoede'], undefined])
+    await assert.rejects(flowGenerate(cfg, { ...again, voices }, { turn, signal }), /another generation: voices was \["Charon","Aoede"\]\. /, `${voices}`);
+  await assert.rejects(flowGenerate(cfg, again, { turn: () => Promise.reject(new Error('the same call')), signal }), /^Error: the same call/);
+  dropGeneration(cfg, generation.key);
+  // A record from before there were voices
+  const { voices, ...old } = two;
+  addGeneration(cfg, { ...generation, asked: old });
+  await assert.rejects(flowGenerate(cfg, again, { turn, signal }), /another generation: voices was left out\. /);
+  await assert.rejects(flowGenerate(cfg, { ...again, voices: undefined }, { turn: () => Promise.reject(new Error('the same call')), signal }), /^Error: the same call/);
+  dropGeneration(cfg, generation.key);
+});
+
 test('a used key with another pointer is an error that says that the prompt differs', async () => {
   const two = { ...generation.asked, references: [own, id], prompt: 'the {{1}}' };
   addGeneration(cfg, { ...generation, asked: two });
@@ -651,6 +755,9 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
     [{ length: 8 }, /An image has no length/],
     [{ prompt: 'the {{1}}' }, /\{\{1\}\}.*no references/],
     [{ prompt: 'the {{2}}', references: [own] }, /\{\{2\}\}.*references has 1 item\./],
+    [{ prompt: 'as {{Charon}}', references: [own] }, /\{\{Charon\}\}.*add its name to voices/],
+    [{ type: 'video' as const, prompt: 'as {{Kore}}', references: [own], voices: ['Charon'] }, /\{\{Kore\}\}.*add its name to voices/],
+    [{ voices: ['Charon'], references: [own] }, /Only a video can have voices/],
   ] as [Partial<GenerateArgs>, RegExp][])
     await assert.rejects(flowGenerate(cfg, { ...fresh, ...wrong }, { turn, signal }), problem, JSON.stringify(wrong));
   // A used key that asks for something else is one too
@@ -731,7 +838,7 @@ const call: GenerateArgs = { project, prompt, type: 'image', model: 'Nano Banana
 const quotedAt = (total: number): Quoted => {
   const { project, prompt, length, ...settings } = generation.asked;
   const use = Object.assign([], { 0: 'BELUGA', 4: [[1, [[null, total]]]], 8: [[[[1]]]] });
-  return { quote: { total_credits: total, ...settings, length: null }, prices: { plan: 1, models: [Object.assign([], { 5: [['Nano Banana 3', [use]]] })] }, references: [] };
+  return { quote: { total_credits: total, ...settings, length: null }, prices: { plan: 1, models: [Object.assign([], { 5: [['Nano Banana 3', [use]]] })] }, references: [], voices: [] };
 };
 /** Runs `start`, and gives its answer or error, what the caller was told about the record, and the record itself. */
 async function startOn(tab: never, { max_credits = 0, total = 0, quoted = quotedAt(total), client = signal } = {}) {
@@ -835,6 +942,7 @@ const quotedEdit = (part = {}, rate = 24): Quoted => {
     quote: { total_credits: 3, type: 'video', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: '360p', length: 3, count: 1, edit: true, video_start: 0, video_end: 3, ...part },
     prices: { plan: 3, models: [Object.assign([], { 4: [['Omni 1.2 Flash', [use('macaron_cookie_edit', 1), use('macaron_cookie_edit_360p', 4)]]] })] },
     references: [item(id, 'image'), { ...item(own, 'video'), rate }, item(project, 'image')],
+    voices: [],
   };
 };
 const editCall: GenerateArgs = { ...call, type: 'video', model: 'Omni 1.2 Flash', ratio: '16:9', resolution: '360p', references: [id, own, project], max_credits: 3, key: 'an edit' };
@@ -872,6 +980,36 @@ test('an edit needs no length, and only the request with its video, seconds and 
   await assert.rejects(startEdit(flowTab().tab, { resolution: undefined }), /Give the resolution too: Flow shows 360p/);
   await assert.rejects(startEdit(flowTab().tab, { max_credits: 2 }), /costs 3 credits, and max_credits is 2/);
   assert.equal(readGeneration(cfg, 'an edit'), null);
+});
+
+test('only the request with the voices that were asked for leaves', async () => {
+  const quoted = { ...quotedEdit(), voices: [charon, aoede] };
+  const args = { voices: ['Charon', 'aoede'] };
+  const right = flowTab({ clicked: ({ send }) => void send(edits(withVoices), 'jIps6') });
+  assert.equal((await startEdit(right.tab, args, quoted)).state, 'submitted');
+  assert.deepEqual(readGeneration(cfg, 'an edit')!.asked.voices, ['Charon', 'aoede']); // as they were given
+  dropGeneration(cfg, 'an edit');
+  for (const voices of [null, asSent(['charon']), asSent(['aoede', 'charon'])]) {
+    const wrong = flowTab({ clicked: ({ send }) => void send(edits(withVoices.with(9, voices)), 'jIps6').catch(() => {}) });
+    await assert.rejects(startEdit(wrong.tab, args, quoted), /the voices .*which are not those.*Nothing was started, and the key can be used again/);
+    assert.deepEqual([wrong.sent.includes('jIps6'), readGeneration(cfg, 'an edit')], [false, null]);
+  }
+});
+
+test("a person's click is seen by what is gone from the prompt box, also when only voices were mentioned", async () => {
+  const look = (box: { text: string; mentions: number }, text: string) => {
+    const element = { textContent: box.text, querySelectorAll: (selector: string) => (assert.equal(selector, '[data-mention-id]'), Array(box.mentions)) };
+    const page = { locator: () => ({ evaluate: async (work: Function, args: unknown) => new Function(`return ${work}`)()(element, structuredClone(args)) }) };
+    return isEmptied(page as never, partsOf(text, 2, ['Charon', 'Aoede']));
+  };
+  for (const [text, mentions] of [['{{Charon}}', 1], ['{{Charon}}{{Aoede}}', 2], ['{{1}}{{Charon}}{{Charon}}', 3], ['{{1}}', 1]] as const) {
+    assert.equal(await look({ text: 'Charon', mentions }, text), false, text);
+    assert.equal(await look({ text: 'Charon', mentions: mentions - 1 }, text), true, text);
+    assert.equal(await look({ text: '', mentions: 0 }, text), true, text);
+  }
+  assert.equal(await look({ text: '', mentions: 0 }, ' \n'), false); // nothing that could be seen was typed
+  assert.equal(await look({ text: 'x', mentions: 0 }, 'x'), false);
+  assert.equal(await look({ text: '', mentions: 0 }, 'x'), true);
 });
 
 const armed = { ...anImage, state: 'held' as const };

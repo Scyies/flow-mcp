@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, settingsOf, totalsOf, useOf, usesOf, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, rowsFrom, settingsOf, totalsOf, useOf, usesOf, voicesNamed, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -365,6 +365,70 @@ test("the limits of an edit are those of Flow's price list", () => {
   assert.throws(() => requireEditRoom(other, edited, 0), /price list in a new way/);
 });
 
+// HTrJv, 2026-12-13: field 21 begins with the most voices. Characters and pictures come after it
+test("more voices than the model takes are an error with the limit of Flow's price list", () => {
+  const prices = editPrices();
+  const [omni, veo] = prices.models[0][4];
+  for (const use of omni[1]) use[21] ??= [5, 3, 10];
+  veo[1][0][21] = [1, 3, 3];
+  const veoSettings = { ...omniSettings, model: 'Veo 3.1 - Lite', count: 1 };
+  requireRoom(prices, edited, 10, 5);
+  requireRoom(prices, veoSettings, 3, 1);
+  requireEditRoom(prices, edited, 5, 3);
+  assert.throws(() => requireRoom(prices, edited, 1, 6), /^Error: Flow takes at most 5 voices for Omni 1\.2 Flash, not 6$/);
+  assert.throws(() => requireRoom(prices, veoSettings, 1, 2), /^Error: Flow takes at most 1 voice for Veo 3\.1 - Lite, not 2$/);
+  assert.throws(() => requireEditRoom(prices, edited, 0, 4), /^Error: Flow takes at most 3 voices with a video for Omni 1\.2 Flash, not 4$/);
+  // A list in another form is no limit of 0, and without voices it doesn't matter
+  veo[1][0][21] = null;
+  requireRoom(prices, veoSettings, 3);
+  assert.throws(() => requireRoom(prices, veoSettings, 1, 1), /price list in a new way/);
+});
+
+test('the whole list of voices is read, although Flow draws only a part of it at a time, and that a moment later', () => {
+  const all = Array.from({ length: 30 }, (_, i) => `Voice ${i}`);
+  /** Flow's list: rows of 48 px in 515, with three more on each side, as on 2026-12-13. `drawn` is where it was when it drew them. */
+  const listOf = (titles: string[], isVoice = true) => {
+    const list = {
+      at: 0, drawn: 0, clientHeight: 515, scrollHeight: Math.max(515, titles.length * 48),
+      get scrollTop() { return list.at; },
+      set scrollTop(to: number) { list.at = Math.min(to, list.scrollHeight - 515); },
+      getBoundingClientRect: () => ({ top: 100, bottom: 615 }),
+      querySelectorAll: () => titles.flatMap((title, i) => {
+        const top = 100 + i * 48 - list.scrollTop;
+        const isDrawn = i * 48 > list.drawn - 144 && i * 48 < list.drawn + 515 + 144;
+        const text = (part: string) => (part === '.asset-title' ? { textContent: ` ${title} ` } : part === '.asset-description' ? { textContent: 'Male' } : isVoice ? {} : null);
+        return isDrawn ? [{ getBoundingClientRect: () => ({ top, bottom: top + 48 }), querySelector: text }] : [];
+      }),
+    };
+    return list;
+  };
+  const read = (list: ReturnType<typeof listOf>) => {
+    const seen = new Set<string>();
+    for (let from: number | null = 0, tries = 0; from !== null; tries++) {
+      assert.ok(tries < 20, 'never ends');
+      const part = rowsFrom(list as never, { from, voice: '.voice' });
+      list.drawn = list.scrollTop; // Flow draws after the page's code
+      if (!part) continue;
+      for (const { title, about } of part.rows) seen.add(`${title} ${about}`);
+      from = part.next;
+    }
+    return [...seen];
+  };
+  assert.deepEqual(read(listOf(all)), all.map((title) => `${title} Male`));
+  assert.deepEqual(read(listOf(all.slice(0, 2))), ['Voice 0 Male', 'Voice 1 Male']);
+  // Not yet there, and still the list of everything
+  assert.equal(rowsFrom(listOf([]) as never, { from: 0, voice: '.voice' }), null);
+  assert.equal(rowsFrom(listOf(all, false) as never, { from: 0, voice: '.voice' }), null);
+});
+
+test("voices are found by name in any case, and a name that Flow doesn't have is an error with all of them", () => {
+  const all = [{ title: 'Charon', about: 'Male, informative, lower pitch' }, { title: 'Aoede', about: 'Female, breezy, mid pitch' }, { title: 'Kore', about: '' }];
+  assert.deepEqual(voicesNamed(['aoede', 'CHARON'], all), [{ id: 'aoede', type: 'voice', title: 'Aoede' }, { id: 'charon', type: 'voice', title: 'Charon' }]);
+  assert.throws(() => voicesNamed(['Charon', 'Karen', 'Char'], all), /^Error: Flow has no voice "Karen", "Char"\. It has 3: Charon \(Male, informative, lower pitch\), Aoede \(Female, breezy, mid pitch\), Kore$/);
+  // A custom voice can have the name of one of Flow's
+  assert.throws(() => voicesNamed(['charon'], [...all, { title: 'charon', about: 'mine' }]), /more than one voice with the name "charon"/);
+});
+
 test('only a model that edits can have a video, and a quote without a model is for that one', () => {
   assert.equal(editorFor(editPrices()), 'Omni 1.2 Flash');
   assert.equal(editorFor(editPrices(), 'omni 1.2 flash'), 'Omni 1.2 Flash');
@@ -640,6 +704,7 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
     { project, type: 'video' as const, references: ['a'], video_start: 5, video_end: 9 },
     { project, type: 'video' as const, references: ['a'], video_start: 5 },
     { project, type: 'video' as const, references: ['a'], video_end: 9 },
+    { project, type: 'video' as const, references: ['a'], voices: ['Charon', 'Aoede'] },
     { project },
   ])
     requireComposable(fine);
@@ -657,6 +722,10 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
     [{ project, type: 'video', video_start: 9, video_end: 5, references: ['a'] }, /video_end is 5.*after video_start, 9$/],
     [{ project, type: 'video', video_start: 5, video_end: 5, references: ['a'] }, /video_end is 5.*after video_start, 5$/],
     [{ project, type: 'video', video_end: 0, references: ['a'] }, /video_end is 0.*after video_start, 0$/],
+    [{ project, type: 'image', references: ['a'], voices: ['Charon'] }, /^Error: Only a video can have voices, and Flow drops them from an image without a word\. Leave voices out$/],
+    [{ project, type: 'video', voices: ['Charon'] }, /^Error: Flow takes voices only together with a picture or a video\. Give one in references, or leave voices out$/],
+    [{ project, type: 'video', start_frame: 'a', voices: ['Charon'] }, /^Error: start_frame and voices use different video modes\. Leave one of them out$/],
+    [{ project, type: 'video', references: ['a'], voices: ['Charon', 'Aoede', 'charon'] }, /^Error: voices has "charon" twice$/],
     [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],
   ] as [Parameters<typeof requireComposable>[0], RegExp][])
     assert.throws(() => requireComposable(wrong), problem, JSON.stringify(wrong));

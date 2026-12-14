@@ -6,6 +6,7 @@ import { ask, isUpload, itemsOf, keepAnswers, readProject, thumbnailOf } from '.
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
 import { shown, type Labels } from './labels.ts';
+import { voiceId } from './prompt.ts';
 import { inFlowTab, projectPage, type FlowTab } from './tab.ts';
 
 /** What the composer is set to. A resolution or length is null when Flow has none for this type and model. */
@@ -30,8 +31,11 @@ const SAVED = 'flow-prompt-box-settings';
 /** Next to it are Flow's notes of the settings that it has reset itself, such as a model that is gone. */
 const ALL_SAVED = 'flow-prompt-box-';
 
-/** Media ids in the project: the picture that a video begins with, or references. Those are pictures, and for a video also one video, which Flow then edits. */
-export type Attached = { start_frame?: string; references?: string[] } & Seconds;
+/**
+ * Media ids in the project: the picture that a video begins with, or references. Those are pictures, and for a video also
+ * one video, which Flow then edits. `voices` are names of Flow's voices, for the people who speak in a video.
+ */
+export type Attached = { start_frame?: string; references?: string[]; voices?: string[] } & Seconds;
 /** The part of the video in the references that Flow has to edit. Without a start it begins with the video, and without an end it goes to its end. */
 export type Seconds = { video_start?: number; video_end?: number };
 /** All that the composer of a project is set to, as the arguments of a call say it. */
@@ -51,29 +55,36 @@ export function requireComposable(args: Composed): void {
 
 const NO_LENGTH = 'An image has no length. Leave length out';
 
-/** Only a video can begin with a picture. An image or a video takes references, each of them once. */
-function requireAttachable({ type, start_frame, references, video_start, video_end }: Wanted & Attached): void {
+/** Only a video can begin with a picture or have voices. An image or a video takes references, each of them once. */
+function requireAttachable({ type, start_frame, references, voices, video_start, video_end }: Wanted & Attached): void {
   if (video_start !== undefined || video_end !== undefined) {
     if (type !== 'video') throw new Error('video_start and video_end are only for type video. Leave them out');
     if (references === undefined) throw new Error('video_start and video_end are the part of a video in references that Flow edits. Give that video in references, or leave them out');
     if (video_end !== undefined && video_end <= (video_start ?? 0)) throw new Error(`video_end is ${video_end}, and it has to be after video_start, ${video_start ?? 0}`);
   }
   if (start_frame !== undefined && type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
+  if (voices) {
+    if (type !== 'video') throw new Error('Only a video can have voices, and Flow drops them from an image without a word. Leave voices out');
+    if (start_frame !== undefined) throw new Error('start_frame and voices use different video modes. Leave one of them out');
+    if (!references) throw new Error('Flow takes voices only together with a picture or a video. Give one in references, or leave voices out');
+    const again = voices.find((name, i) => voices.findIndex((other) => voiceId(other) === voiceId(name)) !== i);
+    if (again) throw new Error(`voices has ${JSON.stringify(again)} twice`);
+  }
   if (references === undefined) return;
   if (start_frame !== undefined) throw new Error('start_frame and references use different video modes. Leave one of them out');
   const twice = references.find((id, i) => references.indexOf(id) !== i);
   if (twice) throw new Error(`references has the media id ${JSON.stringify(twice)} twice`);
 }
 
-/** The quote for the settings that the composer shows, with Flow's price list that it was checked against, and all references in their order. */
-export type Quoted = { quote: { total_credits: number; edit?: true; video_start?: number; video_end?: number } & Settings; prices: Prices; references: Item[] };
+/** The quote for the settings that the composer shows, with Flow's price list that it was checked against, and all references and voices in their order. */
+export type Quoted = { quote: { total_credits: number; edit?: true; video_start?: number; video_end?: number } & Settings; prices: Prices; references: Item[]; voices: Voice[] };
 
 /**
  * Sets the composer, quotes it, does `work` with it, and leaves it as it was: meanwhile Flow can't save the settings, and
  * afterwards the page loads again with the earlier ones. So they are safe also when the browser or this server ends
  * halfway. Until `work` lets them, no request can leave that changes something. Answers with the quote and what `work` gives.
- * `mentioned` are the references that `work` mentions in the prompt. Flow attaches a picture with its mention, so they
- * aren't attached here, which saves about 1 s for each.
+ * `mentioned` are the ids of the references and voices that `work` mentions in the prompt. Flow attaches them with the
+ * mention, so they aren't attached here, which saves about 1 s for each.
  */
 export async function withComposer<T extends object>(
   cfg: FlowConfig,
@@ -120,8 +131,12 @@ export async function withComposer<T extends object>(
         const quote = await setComposer(page, labels, asked)
           .then(() => frame && attach(page, labels, frame))
           .then(() => items && attachReferences(page, labels, items, prices, mentioned, wanted))
-          .then((cut) => readQuote(page, labels, asked, prices, { start_frame, references: items, cut }))
-          .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices, references: items ?? [] })) }))
+          .then(async (attached) => {
+            const voices = attached?.voices ?? [];
+            const quote = await readQuote(page, labels, asked, prices, { start_frame, references: items, cut: attached?.cut });
+            const given = { ...(start_frame && { start_frame }), ...(references && { references }), ...(voices.length && { voices: voices.map(({ title }) => title) }) };
+            return { ...quote, ...given, ...(await work?.(tab, { quote, prices, references: items ?? [], voices })) };
+          })
           .catch(async (err) => {
             if (page.isClosed()) throw err; // then the error says why it closed
             await screenshot(); // before the page loads again
@@ -150,6 +165,12 @@ export async function withComposer<T extends object>(
 
 /** A picture or a video of the project, as Flow's picker shows it. `rate` is the frames a second that Flow's page counts for a video. */
 export type Item = { id: string; type: 'image' | 'video'; title: string; thumbnail: string; rate?: number };
+
+/** A voice as Flow's picker shows it. It has no media id and no picture, only a name. */
+export type Voice = { id: string; type: 'voice'; title: string };
+
+/** What the picker and a mention of it in the prompt call an item. */
+export const mentionIdOf = ({ id, type }: Item | Voice): string => (type === 'voice' ? `voices/${id}` : id);
 
 const hasVideo = (items?: Item[] | null) => !!items?.some(({ type }) => type === 'video');
 
@@ -191,16 +212,25 @@ const PICKER = 'flow-add-menu-popover-content';
  * prompt. A row of its list has no id. Its title can be that of many items, and the outputs of one click are in no certain
  * order. Only the address of the thumbnail belongs to one item. `whenSelected` runs right before each click that can attach
  * the item, while the picker shows it, as Flow forgets what was set there when another row was selected in between.
+ * A voice has only its name, and Flow lists the voices apart from all else.
  */
-export async function pickItem(page: Page, { composer }: Labels, { type, title, thumbnail }: Item, whenSelected?: () => Promise<void>): Promise<void> {
+export async function pickItem(page: Page, { composer }: Labels, item: Item | Voice, whenSelected?: () => Promise<void>): Promise<void> {
+  const { type, title } = item;
+  const what = type === 'voice' ? 'voices' : 'pictures';
   const picker = page.locator(PICKER);
-  await (await shown(picker.locator('input[type=text]'), 'the search for a picture', THIS_FILE)).fill(title, { timeout: 10_000 });
-  const list = await shown(picker.locator('cdk-virtual-scroll-viewport'), 'the list of pictures', THIS_FILE);
+  // Flow draws the list at once with its tabs, and only then it is known which of them is open
+  const search = await shown(picker.locator('input[type=text]'), `the search in its list of ${what}`, THIS_FILE);
+  await openTab(page, type === 'voice');
+  await search.fill(title, { timeout: 10_000 });
+  const list = await shown(picker.locator('cdk-virtual-scroll-viewport'), `its list of ${what}`, THIS_FILE);
   // The list for references has other things too, such as a character, which can show a picture of the project. It says what each one is
-  const row = list
-    .locator('[role=option]')
-    .filter({ has: page.locator(`img[src*="/${thumbnail}"]`) })
-    .filter({ hasNot: page.locator('.type-subtitle').filter({ hasNotText: composer[type] }) });
+  const rows = list.locator('[role=option]');
+  const row =
+    item.type === 'voice'
+      ? rows.filter({ has: page.locator(VOICE) }).filter({ has: page.getByText(title, { exact: true }) })
+      : rows
+          .filter({ has: page.locator(`img[src*="/${item.thumbnail}"]`) })
+          .filter({ hasNot: page.locator('.type-subtitle').filter({ hasNotText: composer[item.type] }) });
   const select = async () => {
     if (!(await row.count())) {
       // Flow draws only the rows in view and a few around them
@@ -212,13 +242,13 @@ export async function pickItem(page: Page, { composer }: Labels, { type, title, 
         undefined,
         { timeout: 2_000 },
       );
-      throw new Error(`Flow's list of pictures does not show ${JSON.stringify(title)}. If it is there, correct pickItem in ${THIS_FILE}`);
+      throw new Error(`Flow's list of ${what} does not show ${JSON.stringify(title)}. If it is there, correct pickItem in ${THIS_FILE}`);
     }
     // The first click selects a picture, and a click on the selected one attaches it. Flow selects the first by itself.
     // aria-selected says which one it is only in the list for a first frame
     if (await row.evaluate((row) => row.classList.contains('asset-item-active'), undefined, { timeout: 2_000 })) return;
     await row.click({ timeout: 2_000 });
-    throw new Error(`Flow's list of pictures does not select ${JSON.stringify(title)}`);
+    throw new Error(`Flow's list of ${what} does not select ${JSON.stringify(title)}`);
   };
   for (const deadline = Date.now() + 10_000; ; await sleep(50)) {
     const isClosed = await until(page, async () => {
@@ -236,6 +266,63 @@ export async function pickItem(page: Page, { composer }: Labels, { type, title, 
       if (page.isClosed() || Date.now() > deadline) throw err;
     }
   }
+}
+
+/** What only the row of a voice has. */
+const VOICE = '.asset-thumbnail-voice';
+
+/** Shows the voices in the open picker, or everything else. Flow opens the picker where it was at the last time. The icons are the same in every language. */
+async function openTab(page: Page, ofVoices: boolean): Promise<void> {
+  const tab = (icon: RegExp) => page.locator(`${PICKER} [role=tab]`).filter({ has: page.locator('mat-icon', { hasText: icon }) });
+  const voices = tab(/^\s*voice_selection\s*$/);
+  if (ofVoices) await (await shown(voices, 'the voices in its list', THIS_FILE)).click({ timeout: 10_000 });
+  else if (await voices.and(page.locator('[aria-selected=true]')).count()) await tab(/^\s*dashboard\s*$/).click({ timeout: 10_000 });
+}
+
+/** All of Flow's voices, and what it says about each. Reads the picker, which has to be open. */
+async function readVoices(page: Page): Promise<{ title: string; about: string }[]> {
+  await openTab(page, true);
+  const list = await shown(page.locator(`${PICKER} cdk-virtual-scroll-viewport`), 'its list of voices', THIS_FILE);
+  const voices = new Map<string, { title: string; about: string }>();
+  for (let from: number | null = 0; from !== null; ) {
+    const { rows, next } = await until(page, async () => {
+      const read = await list.evaluate(rowsFrom, { from: from!, voice: VOICE }, { timeout: 2_000 });
+      if (!read) throw new Error(`Flow does not show its list of voices. If this happens every time, correct readVoices in ${THIS_FILE}`);
+      return read;
+    });
+    for (const row of rows) voices.set(JSON.stringify(row), row);
+    from = next;
+  }
+  return [...voices.values()];
+}
+
+/**
+ * Runs in the page. The voices that Flow's list shows from this height on, and the height of the next ones. Null while they
+ * aren't there: Flow draws only the rows in view and a few around them, a moment after the list has moved.
+ */
+export function rowsFrom(list: Element, { from, voice }: { from: number; voice: string }) {
+  list.scrollTop = from;
+  const rows = [...list.querySelectorAll('[role=option]')];
+  if (!rows.length || !rows.every((row) => row.querySelector(voice))) return null;
+  const [view, first, last] = [list, rows[0], rows.at(-1)!].map((element) => element.getBoundingClientRect());
+  const isShort = list.scrollHeight <= list.clientHeight;
+  if (first.top > view.top + 1 || (last.bottom < view.bottom - 1 && !isShort)) return null;
+  const text = (row: Element, part: string) => row.querySelector(part)?.textContent?.trim() ?? '';
+  const end = list.scrollTop + list.clientHeight;
+  return {
+    rows: rows.map((row) => ({ title: text(row, '.asset-title'), about: text(row, '.asset-description') })),
+    next: end >= list.scrollHeight - 1 ? null : end,
+  };
+}
+
+/** The voices with these names, as Flow writes them. The error for a name that Flow doesn't have lists all that it has. */
+export function voicesNamed(names: string[], all: { title: string; about: string }[]): Voice[] {
+  const found = names.map((name) => all.filter(({ title }) => voiceId(title) === voiceId(name)));
+  const several = names.find((_, i) => found[i].length > 1);
+  if (several) throw new Error(`Flow has more than one voice with the name ${JSON.stringify(several)}, so the server can't tell which one is meant. Leave it out`);
+  const unknown = names.filter((_, i) => !found[i].length).map((name) => JSON.stringify(name));
+  if (unknown.length) throw new Error(`Flow has no voice ${unknown.join(', ')}. It has ${all.length}: ${all.map(({ title, about }) => (about ? `${title} (${about})` : title)).join(', ')}`);
+  return found.map(([{ title }]) => ({ id: voiceId(title), type: 'voice', title }));
 }
 
 /** Chooses in the open popup what a video is made of. The icon of each choice is the same in every language. */
@@ -260,25 +347,40 @@ async function attach(page: Page, labels: Labels, picture: Item): Promise<void> 
 
 /**
  * Puts the references in the composer, in this order, and opens the popup again. As for a first frame, `claim` checks them
- * in the request. Those that the prompt mentions come with it, but the quote needs at least one. Gives the part of the video
- * that Flow edits, if there is a video.
+ * in the request. Those that the prompt mentions come with it, but the quote needs at least one of each kind. Gives the part
+ * of the video that Flow edits, if there is a video, and the voices.
  */
-async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[], asked: Seconds): Promise<PricedCut | undefined> {
+async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[], asked: Attached): Promise<{ cut?: PricedCut; voices: Voice[] }> {
   const { settings } = await readComposer(page, labels);
-  const limits = hasVideo(items) ? requireEditRoom(prices, settings, items.length - 1) : undefined;
-  if (!limits) requireRoom(prices, settings, items.length);
+  const names = asked.voices ?? [];
+  const limits = hasVideo(items) ? requireEditRoom(prices, settings, items.length - 1, names.length) : undefined;
+  if (!limits) requireRoom(prices, settings, items.length, names.length);
   // What can be seen without the length of the video is an error before any picture is attached
   else if (asked.video_end !== undefined) requireSpan(asked.video_start ?? 0, asked.video_end, limits);
   if (settings.type === 'video') await chooseVideoType(page, /^\s*chrome_extension\s*$/, 'elements');
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
   const bar = box.locator('flow-ingredient-bar');
-  const others = items.filter(({ id }) => !mentioned.includes(id));
+  const openPicker = async () => (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
+  const toAttach = <One extends Item | Voice>(all: One[]) => {
+    const others = all.filter(({ id }) => !mentioned.includes(id));
+    return others.length ? others : all.slice(0, 1);
+  };
+  let voices: Voice[] = [];
+  if (names.length) {
+    await openPicker();
+    voices = voicesNamed(names, await readVoices(page)); // first, so that a wrong name is an error before anything is attached
+    for (const [i, voice] of toAttach(voices).entries()) {
+      if (i) await openPicker();
+      await pickItem(page, labels, voice);
+      await shown(bar.locator('flow-audio-ingredient-chip').nth(i), `the voice ${voice.title} in the composer`, THIS_FILE);
+    }
+  }
   let pictures = 0;
   let cut: PricedCut | undefined;
-  for (const item of others.length ? others : items.slice(0, 1)) {
+  for (const item of toAttach(items)) {
     const name = JSON.stringify(item.title);
-    await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
+    await openPicker();
     if (limits && item.type === 'video') {
       await pickItem(page, labels, item, async () => {
         cut = await setCut(page, item, asked, limits);
@@ -294,7 +396,7 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
     }
   }
   await openComposer(page, labels, limits && settings.model);
-  return cut;
+  return { cut, voices };
 }
 
 /** The part of a video that Flow edits, and the length of the whole video. In seconds. */
@@ -771,7 +873,7 @@ export const useOf = (type: Settings['type'], { start_frame, references }: InCom
 const NEW_LIST = `Flow sends its price list in a new way. Correct listedFor in ${THIS_FILE}`;
 
 /** An entry of the price list. Only an edit has many prices: one for each whole second. `seconds` is null for an image. */
-type Listed = { id: string; mostReferences: number; rows: { seconds: number | null; credits: number }[] };
+type Listed = { id: string; mostReferences: number; mostVoices: number; rows: { seconds: number | null; credits: number }[] };
 
 /** What Flow's own price list has for this model and resolution, with any length. */
 function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<Settings, 'type' | 'model' | 'resolution'>, use: Use): Listed[] {
@@ -788,6 +890,7 @@ function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<S
       .map(({ listed, credits }) => ({
         id: listed[0],
         mostReferences: listed[9],
+        mostVoices: listed[21]?.[0], // characters and pictures come after it
         // An edit has 0 in the usual place, and a table. Its keys are a number that is most likely the plan, the seconds and the resolution
         rows: use === 'edit'
           ? listed[25][0].filter(([key, price]: any) => key[2] === number && typeof price[1] === 'number').map(([key, price]: any) => ({ seconds: key[1], credits: price[1] }))
@@ -800,10 +903,10 @@ function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<S
 
 /**
  * What Flow's own price list has for these settings and a prompt of text, with or without something attached: the total for
- * all outputs, the name of the model in the request that starts the generation, and the most pictures that it takes. More
+ * all outputs, the name of the model in the request that starts the generation, and the most pictures and voices that it takes. More
  * than one when Flow lists several uses that fit, none when the plan doesn't have this.
  */
-export function usesOf(prices: Prices, settings: Settings, use: Use = settings.type): { id: string; total: number; mostReferences: number }[] {
+export function usesOf(prices: Prices, settings: Settings, use: Use = settings.type): (Omit<Listed, 'rows'> & { total: number })[] {
   const { type, resolution, length, count } = settings;
   const found = listedFor(prices, settings, use).flatMap(({ rows, ...listed }) => {
     const credits = new Set(rows.filter(({ seconds }) => seconds === length).map(({ credits }) => credits));
@@ -828,8 +931,8 @@ export function editorFor(prices: Prices, model?: string): string {
   return editor;
 }
 
-/** The seconds that Flow edits with these settings. An error when the edit can't have this many pictures. */
-export function requireEditRoom(prices: Prices, settings: Settings, pictures: number): { shortest: number; longest: number } {
+/** The seconds that Flow edits with these settings. An error when the edit can't have this many pictures or voices. */
+export function requireEditRoom(prices: Prices, settings: Settings, pictures: number, voices = 0): { shortest: number; longest: number } {
   const { model, resolution } = settings;
   const uses = listedFor(prices, settings, 'edit');
   const seconds = uses.flatMap(({ rows }) => rows.map(({ seconds }) => seconds!));
@@ -838,11 +941,21 @@ export function requireEditRoom(prices: Prices, settings: Settings, pictures: nu
   if (![...limits, ...seconds].every(Number.isInteger)) throw new Error(NEW_LIST);
   const most = Math.min(...limits);
   if (pictures > most) throw new Error(`Flow takes at most ${most} pictures with a video for ${model}, not ${pictures}`);
+  requireVoiceRoom(uses, voices, `with a video for ${model}`);
   return { shortest: Math.min(...seconds), longest: Math.max(...seconds) };
 }
 
+/** As for pictures, Flow leaves out the voices that are too many. */
+function requireVoiceRoom(uses: Pick<Listed, 'mostVoices'>[], count: number, what: string): void {
+  if (!count) return;
+  const limits = uses.map(({ mostVoices }) => mostVoices);
+  if (!limits.every(Number.isInteger)) throw new Error(NEW_LIST);
+  const most = Math.min(...limits);
+  if (count > most) throw new Error(`Flow takes at most ${most} voice${most === 1 ? '' : 's'} ${what}, not ${count}`);
+}
+
 /** Flow lets a person attach more references than the model takes, and leaves out the rest without a word. */
-export function requireRoom(prices: Prices, settings: Settings, count: number): void {
+export function requireRoom(prices: Prices, settings: Settings, count: number, voices = 0): void {
   const uses = usesOf(prices, settings, `${settings.type}FromReferences`);
   if (!uses.length) {
     // A model can take them with another length or resolution only
@@ -855,6 +968,7 @@ export function requireRoom(prices: Prices, settings: Settings, count: number): 
     if (typeof mostReferences !== 'number') throw new Error(NEW_LIST);
     if (count > mostReferences) throw new Error(`Flow takes at most ${mostReferences} references for ${settings.model}, not ${count}`);
   }
+  requireVoiceRoom(uses, voices, `for ${settings.model}`);
 }
 
 /** The totals only check the quote, and are never the answer. */

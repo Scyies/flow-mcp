@@ -150,11 +150,11 @@ test('flow_quote needs a project, a type and a count, and knows its other argume
   const { tools } = await client.listTools();
   const { inputSchema } = tools.find((tool) => tool.name === 'flow_quote')!;
   assert.deepEqual(inputSchema.required, ['project', 'type', 'count']);
-  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'references', 'video_start', 'video_end', 'count']);
+  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'references', 'voices', 'video_start', 'video_end', 'count']);
   const args = { project: '123e4567-e89b-12d3-a456-426614174000', type: 'video', count: 2 };
   assert.match(await failure('flow_quote', args), /not installed/);
   assert.match(await failure('flow_quote', { ...args, count: undefined }), /^Wrong arguments for flow_quote: .*\n.*at count/);
-  for (const wrong of [{ count: 0 }, { count: 1.5 }, { count: 'x2' }, { type: 'audio' }, { length: '8s' }, { model: ' ' }, { ratio: '' }, { prompt: 'x' }, { video_start: -0.5 }, { video_end: -1 }, { video_start: '5' }])
+  for (const wrong of [{ count: 0 }, { count: 1.5 }, { count: 'x2' }, { type: 'audio' }, { length: '8s' }, { model: ' ' }, { ratio: '' }, { prompt: 'x' }, { video_start: -0.5 }, { video_end: -1 }, { video_start: '5' }, { voices: [] }, { voices: [' '] }])
     assert.match(await failure('flow_quote', { ...args, ...wrong }), new RegExp(`^Wrong arguments for flow_quote: [^]*${Object.keys(wrong)[0]}`));
   assert.match(await failure('flow_quote', { ...args, project: 'x' }), /is not a page of Flow/);
   assert.match(await failure('flow_quote', { ...args, video_start: 2.5 }), /video_start and video_end.*a video in references/);

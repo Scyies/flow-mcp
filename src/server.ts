@@ -65,6 +65,14 @@ const references = z
       'two in one prompt. With type video, one of them can be a finished video. Flow then always edits that video, and uses the pictures for ' +
       'it. {{n}} counts the video too, but a pointer to it is an error: describe it in words',
   );
+const voices = z
+  .array(setting)
+  .min(1)
+  .describe(
+    "Only for a video with references: the names of Flow's voices for the people who speak in it, such as Charon, each once. Upper and lower " +
+      'case are the same. {{Charon}} in the prompt of flow_generate says where that voice speaks. A name that Flow does not have is an error that lists all of ' +
+      'them, with what Flow says about each',
+  );
 const video_start = z
   .number()
   .nonnegative()
@@ -210,6 +218,7 @@ const tools: Record<string, FlowTool> = {
       length: length.optional(),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      voices: voices.optional(),
       video_start: video_start.optional(),
       video_end: video_end.optional(),
       count,
@@ -249,6 +258,7 @@ const tools: Record<string, FlowTool> = {
       length: length.optional().describe('The length of a new video in seconds. Needed whenever Flow has it for the model. Leave it out with a video in references'),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      voices: voices.optional(),
       video_start: video_start.optional(),
       video_end: video_end.optional(),
       count,
