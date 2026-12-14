@@ -316,8 +316,8 @@ type Armed = {
 };
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
-function armedFor(id: string, { type, project, count, start_frame: frame, references, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
-  const { quote, prices, references: items, voices } = quoted;
+export function armedFor(id: string, { type, project, count, start_frame: frame, references, voices, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
+  const { quote, prices, references: items } = quoted;
   const use = useOf(type, { start_frame: frame, references: items });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
@@ -325,9 +325,10 @@ function armedFor(id: string, { type, project, count, start_frame: frame, refere
   const edited = items.find(({ type }) => type === 'video');
   // What was asked for, and only for what was left out where the handles stood
   const video = edited && { id: edited.id, start: video_start ?? quote.video_start!, end: video_end ?? quote.video_end!, seconds: quote.length!, rate: edited.rate! };
-  // A pointer counts the video too, but Flow has it in another place than the pictures
+  // The ids are those of the call, so that a mistake in between is seen. A pointer counts the video too, but Flow has it in
+  // another place than the pictures
   const order = references && orderOf(references, parts, 'references').filter((id) => id !== edited?.id);
-  return { id, use, procedure: START[use], type, frame, references: order, voices: orderOf(voices.map(({ id }) => id), parts, 'voices'), video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
+  return { id, use, procedure: START[use], type, frame, references: order, voices: voices && orderOf(voices.map(voiceId), parts, 'voices'), video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
 }
 
 /**
@@ -472,8 +473,8 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
   must((isImage ? request[2] : request[1])?.[5] === project, 'another project');
   const ids = request.at(-1);
   must(Array.isArray(ids) && isId(ids[0]), 'no id where it was');
-  // Field 1 has a 22, and field 10 the token. For the other kinds, nobody has looked at these fields
-  must(use !== 'edit' || (ids.length === 2 && request[1].length === 11 && [0, 2, 3, 4, 6, 7, 8, 9].every((i) => request[1][i] === null)), 'something attached to it');
+  // Field 1 has a 22, and field 10 the token. For the kinds without `pictures`, nobody has looked at these fields
+  must(at.pictures === undefined || (ids.length === 2 && request[1].length === 11 && [0, 2, 3, 4, 6, 7, 8, 9].every((i) => request[1][i] === null)), 'something attached to it');
   ids[0] = id;
   calls[0][0][1] = JSON.stringify(request);
   form.set('f.req', JSON.stringify(calls));

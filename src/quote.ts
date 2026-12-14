@@ -932,7 +932,7 @@ export function editorFor(prices: Prices, model?: string): string {
 }
 
 /** The seconds that Flow edits with these settings. An error when the edit can't have this many pictures or voices. */
-export function requireEditRoom(prices: Prices, settings: Settings, pictures: number, voices = 0): { shortest: number; longest: number } {
+export function requireEditRoom(prices: Prices, settings: Settings, pictures: number, voices: number): { shortest: number; longest: number } {
   const { model, resolution } = settings;
   const uses = listedFor(prices, settings, 'edit');
   const seconds = uses.flatMap(({ rows }) => rows.map(({ seconds }) => seconds!));
@@ -955,7 +955,7 @@ function requireVoiceRoom(uses: Pick<Listed, 'mostVoices'>[], count: number, wha
 }
 
 /** Flow lets a person attach more references than the model takes, and leaves out the rest without a word. */
-export function requireRoom(prices: Prices, settings: Settings, count: number, voices = 0): void {
+export function requireRoom(prices: Prices, settings: Settings, count: number, voices: number): void {
   const uses = usesOf(prices, settings, `${settings.type}FromReferences`);
   if (!uses.length) {
     // A model can take them with another length or resolution only

@@ -71,7 +71,7 @@ const voices = z
   .describe(
     "Only for a video with references: the names of Flow's voices for the people who speak in it, such as Charon, each once. Upper and lower " +
       'case are the same. Point at one in the prompt of flow_generate with its name: {{Charon}}. A name that Flow does not have is an error that lists all of ' +
-      'them, with what Flow says about each, so ask flow_quote with any name to see them. Cannot be used for an image or with start_frame. ' +
+      'them, with what Flow says about each, so ask flow_quote with a made-up name, and any picture in references, to see them. Cannot be used for an image or with start_frame. ' +
       'It is unproven whether a voice has an effect with a Veo model: Flow takes it there, but nobody has heard the result',
   );
 const video_start = z
@@ -202,7 +202,7 @@ const tools: Record<string, FlowTool> = {
       'video: for a video that is longer than Flow can edit, you have to. Leave length out then, and model too, or ' +
       'give the one that edits. A video or a part that is too short or too long is an error with its length and the limit. ' +
       'More pictures than the model takes is an error that gives its limit. voices, only for a video with references, are the names of ' +
-      "Flow's voices for the people who speak in it. They cost nothing more. How many fit depends on the model, and more is an error. " +
+      "Flow's voices for the people who speak in it. How many fit depends on the model, and more is an error. " +
       'model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +

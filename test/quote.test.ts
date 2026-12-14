@@ -287,21 +287,21 @@ test('pictures to video use their own prices and reference limits from Flow', ()
   assert.deepEqual(totalsOf(videoPrices, settings, 'videoFromReferences'), [3]);
   assert.deepEqual(totalsOf(videoPrices, { ...settings, count: 2 }, 'videoFromReferences'), [6]);
   assert.deepEqual(totalsOf(videoPrices, { ...settings, resolution: '720p' }, 'videoFromReferences'), [9]);
-  requireRoom(videoPrices, settings, 10);
-  assert.throws(() => requireRoom(videoPrices, settings, 11), /at most 10 references.*not 11/);
+  requireRoom(videoPrices, settings, 10, 0);
+  assert.throws(() => requireRoom(videoPrices, settings, 11, 0), /at most 10 references.*not 11/);
   const veo = { ...omniSettings, model: 'Veo 3.1 - Lite', count: 1 };
   assert.deepEqual(totalsOf(videoPrices, veo, 'videoFromReferences'), [10]);
-  requireRoom(videoPrices, veo, 3);
-  assert.throws(() => requireRoom(videoPrices, veo, 4), /at most 3 references.*not 4/);
+  requireRoom(videoPrices, veo, 3, 0);
+  assert.throws(() => requireRoom(videoPrices, veo, 4, 0), /at most 3 references.*not 4/);
   // Changed price list: a text price must never stand in for a missing reference price.
-  assert.throws(() => requireRoom({ models, plan: 2 }, omniSettings, 1), /Flow does not take references for Omni 1.2 Flash/);
+  assert.throws(() => requireRoom({ models, plan: 2 }, omniSettings, 1, 0), /Flow does not take references for Omni 1.2 Flash/);
   // Plan 3, 2026-12-12: Veo has a text price for 4 s too, and takes references only for 8 s. The error must not blame the model
   const short = structuredClone(videoPrices);
   short.models[0][4][1][1].push(use(all(5), { video: onlyText, length: 4, resolution: [[1]] }));
-  assert.throws(() => requireRoom(short, { ...veo, length: 4 }, 1), /^Error: Flow does not take references for Veo 3\.1 - Lite at 720p with 4 s\. Choose another length, resolution or model$/);
+  assert.throws(() => requireRoom(short, { ...veo, length: 4 }, 1, 0), /^Error: Flow does not take references for Veo 3\.1 - Lite at 720p with 4 s\. Choose another length, resolution or model$/);
   const noLimit = structuredClone(videoPrices);
   noLimit.models[0][4][0][1][0][9] = null;
-  assert.throws(() => requireRoom(noLimit, settings, 1), /price list in a new way/);
+  assert.throws(() => requireRoom(noLimit, settings, 1, 0), /price list in a new way/);
 });
 
 // HTrJv, 2026-12-13: what it costs to edit a video, for 3, 4, ... 15 s. Each use has the table of both resolutions.
@@ -351,18 +351,18 @@ test('an edit whose price is not clear in the list is an error', () => {
 });
 
 test("the limits of an edit are those of Flow's price list", () => {
-  assert.deepEqual(requireEditRoom(editPrices(), edited, 5), { shortest: 3, longest: 15 });
-  assert.deepEqual(requireEditRoom(editPrices(), { ...edited, length: null }, 0), { shortest: 3, longest: 15 });
-  assert.throws(() => requireEditRoom(editPrices(), edited, 6), /at most 5 pictures with a video for Omni 1\.2 Flash, not 6/);
-  assert.throws(() => requireEditRoom(editPrices(), { ...edited, resolution: '1080p' }, 0), /no price for an edit with Omni 1\.2 Flash at 1080p/);
-  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 1 }, edited, 5), { shortest: 3, longest: 10 });
-  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 3 }, edited, 5), { shortest: 3, longest: 15 });
+  assert.deepEqual(requireEditRoom(editPrices(), edited, 5, 0), { shortest: 3, longest: 15 });
+  assert.deepEqual(requireEditRoom(editPrices(), { ...edited, length: null }, 0, 0), { shortest: 3, longest: 15 });
+  assert.throws(() => requireEditRoom(editPrices(), edited, 6, 0), /at most 5 pictures with a video for Omni 1\.2 Flash, not 6/);
+  assert.throws(() => requireEditRoom(editPrices(), { ...edited, resolution: '1080p' }, 0, 0), /no price for an edit with Omni 1\.2 Flash at 1080p/);
+  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 1 }, edited, 5, 0), { shortest: 3, longest: 10 });
+  assert.deepEqual(requireEditRoom({ ...editPrices(), plan: 3 }, edited, 5, 0), { shortest: 3, longest: 15 });
   const other = editPrices();
   Object.assign(other.models[0][4][0][1].at(-2), { 9: 2, 25: [[[[3, 4, 4], [null, 4]], [[3, 10, 4], [null, 10]], [[3, 12, 1], [null, 42]]]] });
-  assert.deepEqual(requireEditRoom(other, edited, 2), { shortest: 4, longest: 10 });
-  assert.throws(() => requireEditRoom(other, edited, 3), /at most 2 pictures/);
+  assert.deepEqual(requireEditRoom(other, edited, 2, 0), { shortest: 4, longest: 10 });
+  assert.throws(() => requireEditRoom(other, edited, 3, 0), /at most 2 pictures/);
   other.models[0][4][0][1].at(-2)[9] = null;
-  assert.throws(() => requireEditRoom(other, edited, 0), /price list in a new way/);
+  assert.throws(() => requireEditRoom(other, edited, 0, 0), /price list in a new way/);
 });
 
 // HTrJv, 2026-12-13: field 21 begins with the most voices. Characters and pictures come after it
@@ -380,7 +380,7 @@ test("more voices than the model takes are an error with the limit of Flow's pri
   assert.throws(() => requireEditRoom(prices, edited, 0, 4), /^Error: Flow takes at most 3 voices with a video for Omni 1\.2 Flash, not 4$/);
   // A list in another form is no limit of 0, and without voices it doesn't matter
   veo[1][0][21] = null;
-  requireRoom(prices, veoSettings, 3);
+  requireRoom(prices, veoSettings, 3, 0);
   assert.throws(() => requireRoom(prices, veoSettings, 1, 1), /price list in a new way/);
 });
 
@@ -614,16 +614,16 @@ test('the quote of an edit says so, with the seconds that Flow takes', async () 
 test("takes as many references as Flow's list says for the model", () => {
   const prices = { models, plan: 2 };
   const settings = settingsOf(image, labels);
-  requireRoom(prices, settings, 14);
-  assert.throws(() => requireRoom(prices, settings, 15), /at most 14 references for 🍌 Nano Banana 3, not 15/);
-  requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 10);
-  assert.throws(() => requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 11), /at most 10 references/);
+  requireRoom(prices, settings, 14, 0);
+  assert.throws(() => requireRoom(prices, settings, 15, 0), /at most 14 references for 🍌 Nano Banana 3, not 15/);
+  requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 10, 0);
+  assert.throws(() => requireRoom(prices, { ...settings, model: '🍌 Nano Banana 2.1' }, 11, 0), /at most 10 references/);
   const unknown = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: [[[[1, 3]]]] })]]]]];
-  assert.throws(() => requireRoom({ models: unknown, plan: 2 }, settings, 1), /price list in a new way.*src\/quote\.ts/);
+  assert.throws(() => requireRoom({ models: unknown, plan: 2 }, settings, 1, 0), /price list in a new way.*src\/quote\.ts/);
   // A model whose uses in the list all lack references: the error comes before any picture is attached
   const textOnly = [[null, null, null, [], [], [[settings.model, [use(all(0), { image: onlyText })]]]]];
-  assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1), /Flow does not take references for 🍌 Nano Banana 3\. Choose another model$/);
-  assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1), /price list has no price for Imagen 9.*src\/quote\.ts/);
+  assert.throws(() => requireRoom({ models: textOnly, plan: 2 }, settings, 1, 0), /Flow does not take references for 🍌 Nano Banana 3\. Choose another model$/);
+  assert.throws(() => requireRoom(prices, { ...settings, model: 'Imagen 9' }, 1, 0), /price list has no price for Imagen 9.*src\/quote\.ts/);
 });
 
 // A project as Flow sends it, with outputs of one click: the same title, and the same moment

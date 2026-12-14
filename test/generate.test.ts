@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test, type TestContext } from 'node:test';
 import { jobOf, outputsOf } from '../src/assets.ts';
-import { claim, click, flowGenerate, hold, isEmptied, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
+import { armedFor, claim, click, flowGenerate, hold, isEmptied, outcomeOf, requireClickable, start, watchGenerations, type GenerateArgs } from '../src/generate.ts';
 import { addGeneration, creditsForOne, dropGeneration, readGeneration, updateGeneration, type Generation } from '../src/generations.ts';
 import { inFlow, orderOf, partsOf, type FlowPart } from '../src/prompt.ts';
 import { onlyReads, planCut, wholeSeconds, type Quoted } from '../src/quote.ts';
@@ -263,9 +263,10 @@ for (const [name, output, problem, asked] of [
     assert.throws(() => claim(edits(output), { ...withTwo, ...asked }), problem);
   });
 
-test('stops an edit with something in a field next to its outputs, and pictures to video in its place', () => {
-  for (const request of [[[twoPictures], where, null, [own, 2]], [[twoPictures], where.with(3, ['x']), [own, 2]], [[twoPictures], [...where, ['x']], [own, 2]], [[twoPictures], where, [own, 2, ['x']]]])
-    assert.throws(() => claim(body(request, 'jIps6'), withTwo), /fields, not 3|something attached/);
+test('stops an edit and pictures to video with something in a field next to the outputs, and each in the place of the other', () => {
+  for (const [output, asked] of [[twoPictures, withTwo], [referencedVideo(own, id, project), aReferencedVideo]] as const)
+    for (const rest of [[where, null, [own, 2]], [where.with(3, ['x']), [own, 2]], [where.with(0, 'kore'), [own, 2]], [[...where, ['x']], [own, 2]], [where, [own, 2, ['x']]]])
+      assert.throws(() => claim(body([[output], ...rest], asked.procedure), asked), /fields, not 3|something attached/);
   const output = referencedVideo(id, project).with(2, 'macaron_cookie_edit_360p');
   assert.throws(() => claim(referencedVideos(output), withTwo), /another procedure/);
   assert.throws(() => claim(edits(output), withTwo), /another prompt|no video/);
@@ -451,7 +452,7 @@ test('a pointer to a voice is its name in any case, and one that is not in voice
   const parts = partsOf('{{1}} says "Hi" as {{charon}}, then {{AOEDE}} and {{Charon}}', 1, ['Charon', 'aoede']);
   assert.deepEqual(parts.filter(({ kind }) => kind !== 'text'), [{ kind: 'references', at: 0 }, { kind: 'voices', at: 0 }, { kind: 'voices', at: 1 }, { kind: 'voices', at: 0 }]);
   for (const [text, voices] of [['{{Kore}}', ['Charon']], ['{{Charon}}', []], ['{{ Charon }}', ['Charon']], ['{{Charo}}', ['Charon']], ['{{Charon:}}', ['Charon']]] as const)
-    assert.throws(() => partsOf(text, 2, [...voices]), (error: Error) => error.message.includes(text) && /add its name to voices/.test(error.message) && /Nothing was started/.test(error.message), text);
+    assert.throws(() => partsOf(text, 2, [...voices]), (error: Error) => error.message.includes(text) && /add its name to voices, and write it without spaces/.test(error.message) && /Nothing was started/.test(error.message), text);
 });
 
 const attached = (i: number) => image().map((value, at) => (at === i ? [['a-picture']] : value));
@@ -996,6 +997,19 @@ test('only the request with the voices that were asked for leaves', async () => 
     await assert.rejects(startEdit(wrong.tab, args, quoted), /the voices .*which are not those.*Nothing was started, and the key can be used again/);
     assert.deepEqual([wrong.sent.includes('jIps6'), readGeneration(cfg, 'an edit')], [false, null]);
   }
+  // Also when the composer had other voices than the call, and Flow sends just those
+  for (const voices of [[], [charon], [charon, kore], [aoede, charon]]) {
+    const wrong = flowTab({ clicked: ({ send }) => void send(edits(withVoices.with(9, voices.length ? asSent(voices.map(({ id }) => id)) : null)), 'jIps6').catch(() => {}) });
+    await assert.rejects(startEdit(wrong.tab, args, { ...quotedEdit(), voices }), /the voices .*which are not those/);
+    assert.deepEqual([wrong.sent.includes('jIps6'), readGeneration(cfg, 'an edit')], [false, null]);
+  }
+});
+
+test('the page gets the mentions, and the pictures and voices in the order of their last pointer', () => {
+  const asked = { ...editCall, resolution: '360p', length: null, voices: ['Charon', 'aoede'], prompt: '{{3}}{{Aoede}}{{1}}{{Charon}}' };
+  const armed = armedFor(id, asked, partsOf(asked.prompt, 3, asked.voices), { ...quotedEdit(), voices: [charon, aoede] });
+  assert.deepEqual([armed.voices, armed.references, armed.video?.id], [['aoede', 'charon'], [project, id], own]);
+  assert.deepEqual(armed.prompt, [[null, [[project, 'cup']]], said(aoede), [null, [[id, 'cup']]], said(charon)]);
 });
 
 test("a person's click is seen by what is gone from the prompt box, also when only voices were mentioned", async () => {

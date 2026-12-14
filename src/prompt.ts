@@ -31,7 +31,7 @@ export function partsOf(prompt: string, references: number, voices: string[] = [
       const pointer = `{{${part.slice(0, 40)}}}`;
       if (!/^[1-9][0-9]*$/.test(part)) {
         const at = voices.findIndex((name) => voiceId(name) === voiceId(part));
-        if (at < 0) throw wrong(pointer, 'which is not the number of a reference and not in voices. If it is a voice, add its name to voices');
+        if (at < 0) throw wrong(pointer, 'which is not the number of a reference and not in voices. If it is a voice, add its name to voices, and write it without spaces');
         return { kind: 'voices', at };
       }
       if (Number(part) > references) throw wrong(pointer, references ? `and references has ${references} item${references > 1 ? 's' : ''}` : 'and there are no references');
