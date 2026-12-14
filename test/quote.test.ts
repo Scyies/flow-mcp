@@ -436,7 +436,7 @@ test('a cut that Flow has no price for, or that the video does not have, is an e
 });
 
 test('the whole seconds are those of the frames that Flow sends', () => {
-  for (const [start, end, rate, seconds] of [[0, 3, 30, 3], [2.1, 5.1, 30, 3], [2.1, 5.1, 24, 3], [0, 2.99, 30, 3], [0, 2.98, 30, 2], [0, 2.98, 24, 3], [0.02, 3, 30, 2], [0, 5.410249, 30, 5]])
+  for (const [start, end, rate, seconds] of [[0, 3, 30, 3], [2.1, 5.1, 30, 3], [2.1, 5.1, 24, 3], [0, 2.99, 30, 3], [0, 2.98, 30, 2], [0, 2.98, 24, 3], [0.02, 3, 30, 2], [0, 5.410249, 30, 5], [0, 5.98349, 30, 5]])
     assert.equal(wholeSeconds({ start, end }, rate), seconds, `${start} to ${end} at ${rate}`);
 });
 
@@ -445,8 +445,11 @@ test('a cut whose frames would have another price than its seconds moves by a fr
   const [start, end, seconds] = planned(of28s, { video_start: 5, video_end: 8.99 });
   assert.deepEqual([start, end, seconds], [5, 8.967, 3]);
   assert.equal(wholeSeconds({ start, end }, 30), 3);
-  // Only the side that was asked for can move
+  // The side moves that has the shorter way
+  assert.deepEqual(planned(of28s, { video_start: 5.01, video_end: 9 }), [5.033, 9, 3]);
+  // Only the side that was asked for can move, and never to 0.05 s away
   assert.deepEqual(planned({ start: 0, end: 5, length: 5 }, { video_start: 1.01 }), [1.033, 5, 3]);
+  assert.throws(() => planned({ start: 0, end: 15, length: 39.317 }, { video_start: 31.32 }, 24), /would ask for 8 s of it and show the price of 7 s\. Give video_end 39\.29/);
   // The seconds that Flow shows between the handles have to be the same ones too: 12.83 - 5.833 is less than 7
   assert.deepEqual(planned({ start: 0, end: 12.83, length: 12.83 }, { video_start: 5.83, video_end: 12.83 }), [5.8, 12.83, 7]);
   // An upload that ends there has no other side. Flow takes thousandths, so 5.983 s is still the frame before
@@ -466,6 +469,7 @@ test('handles that stand elsewhere than asked are an error', () => {
   // Within the 0.05 s, with another price in the request or in Flow's own count
   assert.throws(() => requireSet({ start: 5.03, end: 9, length: 28.003265 }, plan, 30), /stands at/);
   assert.throws(() => requireSet({ start: 5.002, end: 9, length: 28.003265 }, plan, 30), /stands at/);
+  assert.throws(() => requireSet({ start: 5, end: 8.99, length: 28.003265 }, planCut(of28s, { video_start: 5, video_end: 8.99 }, limits, 30), 30), /stands at/);
 });
 
 /** Flow's trim bar by the code of its page: a handle keeps 0.5 s from the other one, and the two at most 15 s. The mouse has steps of 1/64 px. */
@@ -491,8 +495,11 @@ test('any cut is reached with a few drags, also a late one of a video that the b
   assert.ok(reach(of28s, { video_start: 13 }) <= 3);
   assert.ok(reach({ start: 0, end: 15, length: 60.01 }, { video_start: 50, video_end: 55 }) <= 8);
   assert.ok(reach(of10s, { video_start: 2, video_end: 6 }, 35.2) <= 2);
+  // On their way, the handles stay so far apart that neither covers the other
+  assert.deepEqual(nextDrag(of28s, { start: 25, end: 28 }, 15), { side: 'start', to: 13 });
+  assert.deepEqual(nextDrag({ start: 20, end: 27, length: 28 }, { start: 5, end: 9 }, 15), { side: 'end', to: 22 });
   // To the end of the video, and not a little before it, where the cut can have a second less
-  assert.equal(drags({ start: 12, end: 14, length: 14.832569 }, { start: 11.833, end: 14.832569 }, 23.7).bar.end, 14.832569);
+  assert.deepEqual(nextDrag({ start: 12, end: 14, length: 14.75 }, { start: 11, end: 14.75 }, 15), { side: 'end', to: 14.8 });
   for (let start = 0; start <= 25; start += 0.137) for (const span of [3, 3.4, 7.98, 14.99, 15]) if (start + span <= 28) assert.ok(reach(of28s, { video_start: start, video_end: start + span }) <= 4, `${start} + ${span}`);
 });
 

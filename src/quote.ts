@@ -409,7 +409,7 @@ async function setCut(page: Page, item: Item, seconds: Seconds, limits: Limits):
   const rate = item.rate!;
   let cut = await readCut(page, item);
   const plan = planCut(cut, seconds, limits, rate);
-  // A drag takes some 30 ms. The last one can be a try that someone's mouse has spoiled
+  // A cut needs a few drags, of some 100 ms each. More only when something moves a handle in between, such as a person's mouse
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; ) {
     const next = nextDrag(cut, plan, limits.longest);
     if (!next) break;

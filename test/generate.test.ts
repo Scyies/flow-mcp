@@ -852,6 +852,8 @@ test('an edit needs no length, and only the request with its video, seconds and 
   const cut = { video_start: 5.5, video_end: 8.5 };
   const another = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(134, 206, [5, 583333333], [8, 583333333]))), 'jIps6').catch(() => {}) });
   await assert.rejects(startEdit(another.tab, cut, quotedEdit({ video_start: 5.58, video_end: 8.58 })), /5\.583333333 to 8\.583333333 s of the video, not 5\.5 to 8\.5/);
+  const laterEnd = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(132, 206, [5, 500000000], [8, 583333333]))), 'jIps6').catch(() => {}) });
+  await assert.rejects(startEdit(laterEnd.tab, cut, quotedEdit({ video_start: 5.5, video_end: 8.54 })), /5\.5 to 8\.583333333 s of the video, not 5\.5 to 8\.5/);
   const right = flowTab({ clicked: ({ send }) => void send(edits(twoPictures.with(0, cutOf(132, 204, [5, 500000000], [8, 500000000]))), 'jIps6') });
   assert.equal((await startEdit(right.tab, cut, quotedEdit(cut))).state, 'submitted');
   const { asked: kept } = readGeneration(cfg, 'an edit')!;
