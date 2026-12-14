@@ -53,15 +53,12 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
   if (known) return repeat(cfg, known, asked);
   let mine: Generation | undefined;
   try {
-    const { project, prompt, start_frame, references, video_start, video_end, type, model, ratio, resolution, length, count } = asked;
+    const { prompt, references } = asked;
     const parts = partsOf(prompt, references?.length ?? 0);
-    const mentioned = references?.filter((_, i) => parts.includes(i));
-    const wanted = { type, model, ratio, count, ...(resolution && { resolution }), ...(length && { length }) };
     return await withComposer(
       cfg,
-      project,
-      wanted,
-      { start_frame, references, video_start, video_end, mentioned },
+      args,
+      references?.filter((_, i) => parts.includes(i)),
       (tab, quoted) => start(cfg, args, tab, quoted, signal, (record) => void (mine = record)),
       (page) => page.addInitScript({ content: `(${watchGenerations})(${JSON.stringify(HARMLESS)}, ${claim})` }),
     );

@@ -609,8 +609,8 @@ test('what Flow would do to a video without a word is an error', () => {
   assert.throws(() => referencesFor(content, ['b'], { type: 'video', length: 8 }), /Leave length out/);
   // Without a video there is nothing to cut, and Flow would make a new video of any length
   for (const seconds of [{ video_start: 1 }, { video_end: 4 }]) {
-    assert.throws(() => referencesFor(content, ['a', 'd'], { type: 'video' }, [], seconds), /references has no video.*Leave video_start and video_end out/);
-    assert.equal(referencesFor(content, ['a', 'b'], { type: 'video' }, [], seconds).length, 2);
+    assert.throws(() => referencesFor(content, ['a', 'd'], { type: 'video', ...seconds }), /references has no video.*Leave video_start and video_end out/);
+    assert.equal(referencesFor(content, ['a', 'b'], { type: 'video', ...seconds }).length, 2);
   }
   // Flow drops a mention of a video from the prompt
   assert.throws(() => referencesFor(content, ['a', 'b', 'd'], { type: 'video' }, ['a', 'b']), /^Error: \{\{2\}\} points at the video.*[Dd]escribe.*in words/);

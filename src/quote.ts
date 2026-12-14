@@ -34,24 +34,25 @@ const ALL_SAVED = 'flow-prompt-box-';
 export type Attached = { start_frame?: string; references?: string[] } & Seconds;
 /** The part of the video in the references that Flow has to edit. Without a start it begins with the video, and without an end it goes to its end. */
 export type Seconds = { video_start?: number; video_end?: number };
+/** All that the composer of a project is set to, as the arguments of a call say it. */
+type Composed = { project: string } & Attached & Wanted;
 
-export const flowQuote = (cfg: FlowConfig, { project, start_frame, references, video_start, video_end, ...wanted }: { project: string } & Attached & Wanted) =>
-  withComposer(cfg, project, wanted, { start_frame, references, video_start, video_end });
+export const flowQuote = (cfg: FlowConfig, args: Composed) => withComposer(cfg, args);
 
 /**
  * The errors that the arguments of a quote or a generation have whatever Flow shows, so a call gets them at once, before
  * it waits for the tab. The page checks them again.
  */
-export function requireComposable({ project, start_frame, references, video_start, video_end, ...wanted }: { project: string } & Attached & Wanted): void {
-  projectPage(project);
-  requireAttachable(wanted, { start_frame, references, video_start, video_end });
-  if (wanted.type === 'image' && wanted.length !== undefined) throw new Error(NO_LENGTH);
+export function requireComposable(args: Composed): void {
+  projectPage(args.project);
+  requireAttachable(args);
+  if (args.type === 'image' && args.length !== undefined) throw new Error(NO_LENGTH);
 }
 
 const NO_LENGTH = 'An image has no length. Leave length out';
 
 /** Only a video can begin with a picture. An image or a video takes references, each of them once. */
-function requireAttachable({ type }: Wanted, { start_frame, references, video_start, video_end }: Attached): void {
+function requireAttachable({ type, start_frame, references, video_start, video_end }: Wanted & Attached): void {
   if (video_start !== undefined || video_end !== undefined) {
     if (type !== 'video') throw new Error('video_start and video_end are only for type video. Leave them out');
     if (references === undefined) throw new Error('video_start and video_end are the part of a video in references that Flow edits. Give that video in references, or leave them out');
@@ -76,14 +77,13 @@ export type Quoted = { quote: { total_credits: number; edit?: true; video_start?
  */
 export async function withComposer<T extends object>(
   cfg: FlowConfig,
-  project: string,
-  wanted: Wanted,
-  { start_frame, references, video_start, video_end, mentioned = [] }: Attached & { mentioned?: string[] } = {},
+  wanted: Composed,
+  mentioned: string[] = [],
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
-  const seconds = { video_start, video_end };
-  requireComposable({ project, ...wanted, start_frame, references, ...seconds });
+  const { project, start_frame, references } = wanted;
+  requireComposable(wanted);
   const path = `/project/${project}`;
   let before: Settings | undefined;
   let isBack = true;
@@ -96,7 +96,7 @@ export async function withComposer<T extends object>(
         const { account, page, labels, load, screenshot } = tab;
         const content = await readProject(page, project);
         const frame = start_frame === undefined ? null : pictureFor(content, start_frame, wanted);
-        const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned, seconds);
+        const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned);
         await waitForPlan(page);
         const prices = await readPrices(page);
         // Flow takes the model that edits, whatever is chosen, and no longer shows it
@@ -119,7 +119,7 @@ export async function withComposer<T extends object>(
         await keepUnsaved(page);
         const quote = await setComposer(page, labels, asked)
           .then(() => frame && attach(page, labels, frame))
-          .then(() => items && attachReferences(page, labels, items, prices, mentioned, seconds))
+          .then(() => items && attachReferences(page, labels, items, prices, mentioned, wanted))
           .then((cut) => readQuote(page, labels, asked, prices, { start_frame, references: items, cut }))
           .then(async (quote) => ({ ...quote, ...(start_frame && { start_frame }), ...(references && { references }), ...(await work?.(tab, { quote, prices, references: items ?? [] })) }))
           .catch(async (err) => {
@@ -155,13 +155,13 @@ const hasVideo = (items?: Item[] | null) => !!items?.some(({ type }) => type ===
 
 /** The picture that a video begins with. */
 export function pictureFor(content: unknown, id: string, wanted: Wanted): Item {
-  requireAttachable(wanted, { start_frame: id });
+  requireAttachable({ ...wanted, start_frame: id });
   return itemIn(content, id, ['image']);
 }
 
 /** The references, in this order. What Flow would change or leave out without a word is an error. `mentioned` are those that the prompt points at. */
-export function referencesFor(content: unknown, ids: string[], wanted: Wanted, mentioned: string[] = [], seconds: Seconds = {}): Item[] {
-  requireAttachable(wanted, { references: ids, ...seconds });
+export function referencesFor(content: unknown, ids: string[], wanted: Wanted & Seconds, mentioned: string[] = []): Item[] {
+  requireAttachable({ ...wanted, references: ids });
   const videos = itemsOf(content).filter(({ media_id, type }) => type === 'video' && ids.includes(media_id!));
   if (videos.length) {
     if (wanted.type === 'image') throw new Error("Flow can't make an image from a video. Leave the video out of references");
@@ -170,7 +170,7 @@ export function referencesFor(content: unknown, ids: string[], wanted: Wanted, m
     const { media_id } = videos[0];
     if (mentioned.includes(media_id!))
       throw new Error(`{{${ids.indexOf(media_id!) + 1}}} points at the video, and Flow drops that from the prompt. Describe the video in words instead, such as "the video". Nothing was started`);
-  } else if (seconds.video_start !== undefined || seconds.video_end !== undefined)
+  } else if (wanted.video_start !== undefined || wanted.video_end !== undefined)
     throw new Error('references has no video that Flow could edit a part of. Leave video_start and video_end out');
   return ids.map((id) => itemIn(content, id, wanted.type === 'video' ? ['image', 'video'] : ['image']));
 }
