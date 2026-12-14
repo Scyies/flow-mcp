@@ -416,9 +416,10 @@ test('the seconds that were asked for are where the handles go', () => {
   assert.deepEqual(planned(of10s, { video_start: 6 }), [6, 10, 4]);
   // Flow gives the length a little too long: the last 15 of 28 s are no more than 15
   assert.deepEqual(planned(of28s, { video_start: 13 }), [13, 28, 15]);
-  // An end that Flow's own end has, or that is at most 0.05 s after it, is the end of the video
+  // The length as the tools give it is the end of the video
   assert.deepEqual(planned(of10s, { video_end: 10 }), [0, 10, 10]);
-  for (const video_end of [5.4, 5.41, 5.410249, 5.45]) assert.equal(planned(of5s, { video_start: 1, video_end })[2], 4);
+  for (const video_end of [5.4, 5.41, 5.410249]) assert.equal(planned(of5s, { video_start: 1, video_end })[2], 4);
+  assert.equal(planned({ start: 0, end: 5.4097, length: 5.4097 }, { video_start: 1, video_end: 5.41 })[2], 4);
 });
 
 test('a cut that Flow has no price for, or that the video does not have, is an error that says what to give', () => {
@@ -426,6 +427,9 @@ test('a cut that Flow has no price for, or that the video does not have, is an e
     [{ video_start: 5, video_end: 7.99 }, /^Error: 5 to 7\.99 s are 2\.99 s, and Flow edits at least 3 s/],
     [{ video_start: 5, video_end: 20.01 }, /^Error: 5 to 20\.01 s are 15\.01 s, and Flow edits at most 15 s/],
     [{ video_start: 25, video_end: 28.06 }, /^Error: The video is 28\.003 s long, and video_end is 28\.06/],
+    // So near that Flow would take its own end, and the request would be refused as too far from this one
+    [{ video_start: 20, video_end: 28.05 }, /^Error: The video is 28\.003 s long, and video_end is 28\.05/],
+    [{ video_start: 5.0009, video_end: 8 }, /^Error: 5\.0009 to 8 s are 2\.999 s, and Flow edits at least 3 s/],
     [{ video_start: 28.5, video_end: 31.5 }, /^Error: The video is 28\.003 s long, and video_(start is 28\.5|end is 31\.5)/],
     [{ video_start: 29 }, /^Error: The video is 28\.003 s long, and video_start is 29/],
     [{ video_start: 26 }, /^Error: 26 to 28\.003 s are 2\.003 s, and Flow edits at least 3 s/],
@@ -433,6 +437,14 @@ test('a cut that Flow has no price for, or that the video does not have, is an e
     [{ video_end: 20 }, /^Error: 0 to 20 s are 20 s, and Flow edits at most 15 s\. Give a video_start and a video_end/],
   ] as [{ video_start?: number; video_end?: number }, RegExp][])
     assert.throws(() => planned(of28s, asked), problem, JSON.stringify(asked));
+  // No seconds help with a video that is too short itself
+  assert.throws(() => planned({ start: 0, end: 2.02, length: 2.02 }, { video_start: 0 }), /^Error: The video is 2\.02 s long, and Flow edits at least 3 s\. Use a longer video/);
+});
+
+test('what is less than a thousandth of a second counts as nothing, as for Flow', () => {
+  assert.deepEqual(planned(of28s, { video_start: 5.0001, video_end: 8 }), [5, 8, 3]);
+  assert.deepEqual(planned(of28s, { video_start: 5, video_end: 20.0004 }), [5, 20, 15]);
+  assert.equal(planned({ start: 0, end: 4.99985, length: 4.99985 })[2], 5);
 });
 
 test('the whole seconds are those of the frames that Flow sends', () => {

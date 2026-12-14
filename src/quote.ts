@@ -263,24 +263,25 @@ async function attach(page: Page, labels: Labels, picture: Item): Promise<void> 
  * in the request. Those that the prompt mentions come with it, but the quote needs at least one. Gives the part of the video
  * that Flow edits, if there is a video.
  */
-async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[], seconds: Seconds): Promise<Cut & { seconds: number } | undefined> {
+async function attachReferences(page: Page, labels: Labels, items: Item[], prices: Prices, mentioned: string[], asked: Seconds): Promise<PricedCut | undefined> {
   const { settings } = await readComposer(page, labels);
   const limits = hasVideo(items) ? requireEditRoom(prices, settings, items.length - 1) : undefined;
   if (!limits) requireRoom(prices, settings, items.length);
-  else if (seconds.video_end !== undefined) requireSpan(seconds.video_start ?? 0, seconds.video_end, limits); // the rest needs the length of the video
+  // What can be seen without the length of the video is an error before any picture is attached
+  else if (asked.video_end !== undefined) requireSpan(asked.video_start ?? 0, asked.video_end, limits);
   if (settings.type === 'video') await chooseVideoType(page, /^\s*chrome_extension\s*$/, 'elements');
   await page.keyboard.press('Escape'); // closes the popup
   const box = page.locator('flow-prompt-box');
   const bar = box.locator('flow-ingredient-bar');
   const others = items.filter(({ id }) => !mentioned.includes(id));
   let pictures = 0;
-  let cut: Cut & { seconds: number } | undefined;
+  let cut: PricedCut | undefined;
   for (const item of others.length ? others : items.slice(0, 1)) {
     const name = JSON.stringify(item.title);
     await (await shown(box.locator('flow-add-menu button').first(), 'the button that adds a picture', THIS_FILE)).click({ timeout: 10_000 });
     if (limits && item.type === 'video') {
       await pickItem(page, labels, item, async () => {
-        cut = await setCut(page, item, seconds, limits);
+        cut = await setCut(page, item, asked, limits);
       });
       if (!cut) throw new Error(`Flow's list of pictures closed before the server could set which part of the video ${name} Flow edits. Did someone use the window?`);
       // No request checks the video of a quote, so its address has to be the right one here. An uploaded video plays in the
@@ -298,6 +299,8 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
 
 /** The part of a video that Flow edits, and the length of the whole video. In seconds. */
 export type Cut = { start: number; end: number; length: number };
+/** With the whole seconds that Flow edits, which make the price. */
+type PricedCut = Cut & { seconds: number };
 
 /** Reads the trim bar of the video that the picker shows. It has its handles when the video has loaded. */
 async function readCut(page: Page, item: Item): Promise<Cut> {
@@ -326,7 +329,7 @@ type Plan = { start: number; end: number; asked: { start: number; end: number };
 const thousandths = (seconds: number) => Math.round(seconds * 1000) / 1000;
 const frameAt = (seconds: number, rate: number) => Math.round(thousandths(seconds) * rate);
 
-/** The whole seconds that Flow edits with the handles there. Counted in frames, as 5.1 - 2.1 is less than 3 for a computer. */
+/** The whole seconds of Flow's request with the handles there. The request has whole frames. */
 export const wholeSeconds = ({ start, end }: { start: number; end: number }, rate: number) => Math.floor((frameAt(end, rate) - frameAt(start, rate)) / rate);
 
 /** The whole seconds that Flow's page shows with the handles there, and gives the price of. */
@@ -334,8 +337,8 @@ const shownSeconds = ({ start, end }: { start: number; end: number }) => Math.fl
 
 /** An error when Flow has no price for an edit of these seconds. */
 function requireSpan(from: number, to: number, { shortest, longest }: Limits, video = ''): void {
-  const span = Math.round((to - from) * 1e6) / 1e6; // without what a computer adds, as in 5.1 - 2.1
-  const what = video || `${from} to ${thousandths(to)} s are ${thousandths(span)} s`;
+  const span = thousandths(to - from);
+  const what = video || `${from} to ${thousandths(to)} s are ${span} s`;
   if (span > longest) throw new Error(`${what}, and Flow edits at most ${longest} s. Give a video_start and a video_end that are at most ${longest} s apart`);
   if (span < shortest) throw new Error(`${what}, and Flow edits at least ${shortest} s. ${video ? 'Use a longer video' : `Give a video_start and a video_end that are at least ${shortest} s apart`}`);
 }
@@ -350,13 +353,14 @@ export function planCut(bar: Cut, { video_start, video_end }: Seconds, limits: L
   const video = `The video is ${thousandths(length)} s long`;
   const from = video_start ?? 0;
   if (from >= length) throw new Error(`${video}, and video_start is ${from}`);
-  if (video_end !== undefined && video_end > length + NEAR) throw new Error(`${video}, and video_end is ${video_end}`);
+  if (video_end !== undefined && video_end >= length + 0.001) throw new Error(`${video}, and video_end is ${video_end}`);
   // Flow's own end is a little before the end of the video, and the server leaves it there
   const last = length - bar.end <= SLACK && bar.end - from >= limits.shortest ? bar.end : length;
   let to = Math.min(video_end ?? last, length);
   if (video_end === undefined && to - from > limits.longest && to - from <= limits.longest + SLACK) to = from + limits.longest;
-  requireSpan(from, to, limits, video_start === undefined && video_end === undefined ? video : '');
-  const seconds = Math.floor(Math.round((to - from) * 1e6) / 1e6);
+  const isOfAll = video_start === undefined && video_end === undefined;
+  requireSpan(from, to, limits, isOfAll || length < limits.shortest ? video : '');
+  const seconds = Math.floor(thousandths(to - from));
   const [first, end] = [frameAt(from, rate), frameAt(to, rate)];
   // The thousandths next to a frame, on the outer side: the seconds between the handles are then not less than between the frames
   const outside = (frame: number, round: (value: number) => number) => round(Math.round((frame / rate) * 1e6) / 1000) / 1000;
@@ -405,10 +409,10 @@ export function requireSet(bar: Cut, { asked, seconds }: Plan, rate: number): vo
 }
 
 /** Drags the handles of the trim bar to the part of the video that was asked for, and reads where they stand then. */
-async function setCut(page: Page, item: Item, seconds: Seconds, limits: Limits): Promise<Cut & { seconds: number }> {
+async function setCut(page: Page, item: Item, asked: Seconds, limits: Limits): Promise<PricedCut> {
   const rate = item.rate!;
   let cut = await readCut(page, item);
-  const plan = planCut(cut, seconds, limits, rate);
+  const plan = planCut(cut, asked, limits, rate);
   // A cut needs a few drags, of some 100 ms each. More only when something moves a handle in between, such as a person's mouse
   for (const deadline = Date.now() + 10_000; Date.now() < deadline; ) {
     const next = nextDrag(cut, plan, limits.longest);
@@ -418,7 +422,7 @@ async function setCut(page: Page, item: Item, seconds: Seconds, limits: Limits):
     cut = await readCut(page, item);
   }
   requireSet(cut, plan, rate);
-  return { ...cut, seconds: plan.seconds };
+  return { start: thousandths(cut.start), end: thousandths(cut.end), length: cut.length, seconds: plan.seconds };
 }
 
 /** Moves a handle of the trim bar by this many seconds. */
@@ -759,7 +763,7 @@ const NEEDS = { image: '1', imageFromReferences: '1,3', video: '1', videoFromFra
 export type Use = keyof typeof NEEDS;
 
 /** What was attached: the items, as their types decide the kind, and the part of the video that Flow edits, if there is one. */
-type InComposer = { start_frame?: string; references?: Item[] | null; cut?: Cut & { seconds: number } | null };
+type InComposer = { start_frame?: string; references?: Item[] | null; cut?: PricedCut | null };
 
 export const useOf = (type: Settings['type'], { start_frame, references }: InComposer): Use =>
   start_frame !== undefined ? 'videoFromFrame' : !references?.length ? type : hasVideo(references) ? 'edit' : `${type}FromReferences`;

@@ -162,6 +162,13 @@ test('lets an edit out with each form in which Flow writes the seconds', () => {
 });
 
 // The model has one name for each resolution, whatever the seconds are, so only the seconds in the request tell its price
+test('lets the seconds of an edit be 0.05 s from those that were asked for, and no more', () => {
+  const at = (start: number, end: number) => claim(edits(editedVideo(cutOf(134, 206, [5, 583333333], [8, 583333333]))), { ...anEdit, video: { id: own, start, end, seconds: 3, rate: 24 } });
+  at(5.535, 8.535);
+  assert.throws(() => at(5.53, 8.58), /of the video, not 5\.53 to 8\.58/);
+  assert.throws(() => at(5.58, 8.53), /of the video, not 5\.58 to 8\.53/);
+});
+
 test('stops an edit whose whole seconds are not those of the quote', () => {
   for (const [end, name] of [[4, '4'], [15, '15'], [2, '2']] as const)
     assert.throws(() => claim(edits(editedVideo(cutOf(0, end * 24, [], [end]))), { ...anEdit, video: { id: own, start: 0, end, seconds: 3, rate: 24 } }), new RegExp(`${name} whole seconds.*not the 3 of the quote`));
