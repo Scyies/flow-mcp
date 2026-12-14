@@ -526,7 +526,7 @@ export async function click(tab: Pick<FlowTab, 'page' | 'labels' | 'left' | 'ext
       const armed = (window as any).flowGeneration as Armed;
       if (armed.state === 'held') Object.assign(armed, box.textContent?.trim() ? { state: 'ready' } : { state: 'stopped', reason });
     };
-    await promptBox(page).evaluate(letOut, EMPTIED, { timeout: 1_000 });
+    await promptBox(page).evaluate(letOut, EMPTIED, { timeout: CLICK_MS }); // Flow's page can be busy for some seconds
     if (signal.aborted) await stop(ABORTED);
     // A person can have clicked in the window meanwhile, or the click can fail and have worked all the same. The page knows
     if ((await look()).state === 'ready') await buttonIn(tab).click({ timeout: CLICK_MS }).catch(() => {});

@@ -777,15 +777,17 @@ type Moment = (person: Person) => unknown;
 type FlowTabOptions = {
   left?: () => number;
   account?: () => string;
+  busyMs?: number;
   evaluating?: (args: unknown, send: Send) => Promise<unknown>;
 } & { [moment in 'typed' | 'balance' | 'tried' | 'unrouted' | 'clicked']?: Moment };
 
 /**
  * Flow's tab from the prompt to the answer. Its page runs the watcher and answers the balance and a generation as Flow did
  * on 2026-12-12, and `onlyReads` decides what leaves until its route is taken away. `left` is how long the turn still has,
- * and `clicked` what Flow's page does on a click of its button. The other moments are those of the call before it.
+ * and `clicked` what Flow's page does on a click of its button. The other moments are those of the call before it. `busyMs` is
+ * how long the page answers nothing right before the click.
  */
-function flowTab({ left = () => 40_000, account = () => 'one@example.com', evaluating = async () => {}, ...moments }: FlowTabOptions = {}) {
+function flowTab({ left = () => 40_000, account = () => 'one@example.com', busyMs = 0, evaluating = async () => {}, ...moments }: FlowTabOptions = {}) {
   const sent: string[] = [];
   const media = '123e4567-e89b-12d3-a456-426614174002';
   const answers: Record<string, string> = {
@@ -822,7 +824,10 @@ function flowTab({ left = () => 40_000, account = () => 'one@example.com', evalu
     click: async () => {},
     getByRole: () => button,
     getByLabel: () => locator,
-    evaluate: async (work: Function, args: unknown) => run(work, { textContent: text, querySelectorAll: () => [] }, args),
+    evaluate: async (work: Function, args: unknown, { timeout = Infinity } = {}) => {
+      if (!isRouted && timeout < busyMs) throw new Error(`Timeout ${timeout}ms exceeded.`);
+      return run(work, { textContent: text, querySelectorAll: () => [] }, args);
+    },
     evaluateAll: async () => [`Google Account: One (${account()})`],
   };
   const page = {
@@ -869,6 +874,12 @@ test('the prompt is there before the record, the record before the click, and th
     'balance: a record, routes off', // after the click
   ]);
   assert.deepEqual(tab.sent, ['nzlxg', 'Z9cAtf', 'nzlxg']);
+});
+
+test('a page that is busy for some seconds before the click gets its click all the same', async () => {
+  const { tab, sent } = flowTab({ busyMs: 4_000, clicked: async ({ send }) => void (await send()) });
+  const { state, record } = await startOn(tab);
+  assert.deepEqual([state, record, sent.includes('Z9cAtf')], ['submitted', 'submitted', true]);
 });
 
 for (const moment of ['typed', 'balance', 'tried', 'unrouted'] as const)
