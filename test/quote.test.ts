@@ -2,8 +2,9 @@
 // 2026-12-12. Live behaviour is checked by hand against Flow.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { errors } from 'playwright-core';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, rowsFrom, settingsOf, totalsOf, useOf, usesOf, voicesNamed, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pickItem, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, rowsFrom, settingsOf, totalsOf, useOf, usesOf, voicesNamed, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -733,4 +734,59 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
     [{ project, type: 'image', length: 8 }, /An image has no length\. Leave length out$/],
   ] as [Parameters<typeof requireComposable>[0], RegExp][])
     assert.throws(() => requireComposable(wrong), problem, JSON.stringify(wrong));
+});
+
+/**
+ * Flow's picker with one picture, which a click selects and a second one attaches. `closesAfter` is the step after which a
+ * person closes it: from then on nothing in it is there.
+ */
+function pickerPage({ closesAfter = '', isThere = true, attachesAtOnce = false } = {}) {
+  let isOpen = isThere;
+  let isSelected = false;
+  const done: string[] = [];
+  const step = (name: string) => {
+    done.push(name);
+    if (!isOpen) throw new errors.TimeoutError(`${name}: Timeout exceeded.`);
+    if (name === closesAfter) isOpen = false;
+  };
+  const locator = (part: string): object => ({
+    locator: (inner: string) => locator(/input|viewport|option/.exec(inner)?.[0] ?? part),
+    filter: () => locator(part),
+    and: () => ({ count: async () => 0 }),
+    count: async () => Number(isOpen),
+    waitFor: async ({ state = 'visible' } = {}) => void (state === 'detached' ? assert.equal(isOpen, false) : step(`${part} shown`)),
+    fill: async () => step('search filled'),
+    evaluate: async () => isSelected, // whether the row is selected
+    click: async () => {
+      step('row clicked');
+      if (isSelected || attachesAtOnce) isOpen = false;
+      isSelected = true;
+    },
+  });
+  return { page: { locator: () => locator('picker'), getByText: () => locator('text'), isClosed: () => false } as never, done };
+}
+const bag = { id: 'a', type: 'image', title: 'bag.jpg', thumbnail: 'b' } as const;
+
+test('a picture is picked, also when the click that should only select it attaches it', async () => {
+  for (const attachesAtOnce of [false, true]) {
+    const { page, done } = pickerPage({ attachesAtOnce });
+    await pickItem(page, labels, bag);
+    assert.equal(done.filter((name) => name === 'row clicked').length, attachesAtOnce ? 1 : 2);
+  }
+});
+
+test('when a person closes the list of pictures, the error says so and does not blame a name in Flow', async () => {
+  for (const closesAfter of ['picker shown', 'input shown', 'search filled', 'viewport shown']) {
+    const { page } = pickerPage({ closesAfter });
+    await assert.rejects(pickItem(page, labels, bag), { message: 'Flow\'s list of pictures closed before the server had picked "bag.jpg", so someone most likely used the window' }, closesAfter);
+  }
+});
+
+test('a list of pictures that never opens is not a person who closed it', async () => {
+  await assert.rejects(pickItem(pickerPage({ isThere: false }).page, labels, bag), /Flow does not show its list of pictures\. If Flow changed its name, correct it in src\/quote\.ts/);
+});
+
+test('an error while the list of pictures is open stays as it is, such as one about the part of a video', async () => {
+  const tooShort = async () => assert.fail('the part is too short');
+  await assert.rejects(pickItem(pickerPage().page, labels, bag, tooShort), { message: 'the part is too short' });
 });

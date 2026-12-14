@@ -207,6 +207,19 @@ function itemIn(content: unknown, id: string, types: Item['type'][]): Item {
 
 const PICKER = 'flow-add-menu-popover-content';
 
+const closedBefore = (what: string, done: string) => new Error(`Flow's list of ${what} closed before the server had ${done}, so someone most likely used the window`);
+
+/** Does this in Flow's open picker. A person who clicks beside the picker closes it, and then that is why the rest went wrong. */
+async function inPicker<T>(page: Page, what: string, done: string, work: () => Promise<T>): Promise<T> {
+  const picker = await shown(page.locator(PICKER), `its list of ${what}`, THIS_FILE);
+  try {
+    return await work();
+  } catch (err) {
+    if (await picker.count().catch(() => 1)) throw err;
+    throw closedBefore(what, done);
+  }
+}
+
 /**
  * Takes the item from Flow's open picker, which closes then. The picker attaches it, or mentions it after an @ in the
  * prompt. A row of its list has no id. Its title can be that of many items, and the outputs of one click are in no certain
@@ -214,9 +227,16 @@ const PICKER = 'flow-add-menu-popover-content';
  * the item, while the picker shows it, as Flow forgets what was set there when another row was selected in between.
  * A voice has only its name, and Flow lists the voices apart from all else.
  */
-export async function pickItem(page: Page, { composer }: Labels, item: Item | Voice, whenSelected?: () => Promise<void>): Promise<void> {
+export async function pickItem(page: Page, labels: Labels, item: Item | Voice, whenSelected?: () => Promise<void>): Promise<void> {
+  const what = item.type === 'voice' ? 'voices' : 'pictures';
+  const done = `picked ${JSON.stringify(item.title)}`;
+  const isClicked = await inPicker(page, what, done, () => pickRow(page, labels, item, what, whenSelected));
+  if (!isClicked) throw closedBefore(what, done);
+}
+
+/** Gives whether the server clicked the row before the picker closed. */
+async function pickRow(page: Page, { composer }: Labels, item: Item | Voice, what: string, whenSelected?: () => Promise<void>): Promise<boolean> {
   const { type, title } = item;
-  const what = type === 'voice' ? 'voices' : 'pictures';
   const picker = page.locator(PICKER);
   // Flow draws the list at once with its tabs, and only then it is known which of them is open
   const search = await shown(picker.locator('input[type=text]'), `the search in its list of ${what}`, THIS_FILE);
@@ -231,6 +251,7 @@ export async function pickItem(page: Page, { composer }: Labels, item: Item | Vo
       : rows
           .filter({ has: page.locator(`img[src*="/${item.thumbnail}"]`) })
           .filter({ hasNot: page.locator('.type-subtitle').filter({ hasNotText: composer[item.type] }) });
+  let isClicked = false;
   const select = async () => {
     if (!(await row.count())) {
       // Flow draws only the rows in view and a few around them
@@ -247,6 +268,7 @@ export async function pickItem(page: Page, { composer }: Labels, item: Item | Vo
     // The first click selects a picture, and a click on the selected one attaches it. Flow selects the first by itself.
     // aria-selected says which one it is only in the list for a first frame
     if (await row.evaluate((row) => row.classList.contains('asset-item-active'), undefined, { timeout: 2_000 })) return;
+    isClicked = true;
     await row.click({ timeout: 2_000 });
     throw new Error(`Flow's list of ${what} does not select ${JSON.stringify(title)}`);
   };
@@ -256,12 +278,14 @@ export async function pickItem(page: Page, { composer }: Labels, item: Item | Vo
       await select();
       return false;
     });
-    if (isClosed) return;
+    if (isClosed) return isClicked;
     await whenSelected?.();
     try {
+      isClicked = true;
       await row.click({ timeout: 2_000 });
       // The search can take effect between the look and the click, and Flow then selects another row. Then the click only selected
-      return await picker.waitFor({ state: 'detached', timeout: 2_000 });
+      await picker.waitFor({ state: 'detached', timeout: 2_000 });
+      return true;
     } catch (err) {
       if (page.isClosed() || Date.now() > deadline) throw err;
     }
@@ -369,7 +393,7 @@ async function attachReferences(page: Page, labels: Labels, items: Item[], price
   let voices: Voice[] = [];
   if (names.length) {
     await openPicker();
-    voices = voicesNamed(names, await readVoices(page)); // first, so that a wrong name is an error before anything is attached
+    voices = voicesNamed(names, await inPicker(page, 'voices', 'read it', () => readVoices(page))); // first, so that a wrong name is an error before anything is attached
     for (const [i, voice] of toAttach(voices).entries()) {
       if (i) await openPicker();
       await pickItem(page, labels, voice);
