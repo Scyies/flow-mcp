@@ -29,7 +29,7 @@ Only one tool can spend credits, `flow_generate`, and it is built not to surpris
 - **Never paid twice.** Each generation has a `key`. A call with a used key never clicks again. It reports what became of
   the first call, also after a timeout or a restart.
 - **Only what you asked for.** Just before the request leaves the browser, the page checks its prompt, model, project,
-  number of outputs, and its start frame or references. Anything else is stopped.
+  number of outputs, and its start frame, references or voices. Anything else is stopped.
 
 ## Requirements
 

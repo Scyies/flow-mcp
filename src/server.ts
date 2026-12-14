@@ -70,8 +70,9 @@ const voices = z
   .min(1)
   .describe(
     "Only for a video with references: the names of Flow's voices for the people who speak in it, such as Charon, each once. Upper and lower " +
-      'case are the same. {{Charon}} in the prompt of flow_generate says where that voice speaks. A name that Flow does not have is an error that lists all of ' +
-      'them, with what Flow says about each',
+      'case are the same. Point at one in the prompt of flow_generate with its name: {{Charon}}. A name that Flow does not have is an error that lists all of ' +
+      'them, with what Flow says about each, so ask flow_quote with any name to see them. Cannot be used for an image or with start_frame. ' +
+      'It is unproven whether a voice has an effect with a Veo model: Flow takes it there, but nobody has heard the result',
   );
 const video_start = z
   .number()
@@ -200,7 +201,9 @@ const tools: Record<string, FlowTool> = {
       'model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow takes. Give video_start and video_end to edit only that part, in seconds of the ' +
       'video: for a video that is longer than Flow can edit, you have to. Leave length out then, and model too, or ' +
       'give the one that edits. A video or a part that is too short or too long is an error with its length and the limit. ' +
-      'More pictures than the model takes is an error that gives its limit. model is the name that Flow shows, such as ' +
+      'More pictures than the model takes is an error that gives its limit. voices, only for a video with references, are the names of ' +
+      "Flow's voices for the people who speak in it. They cost nothing more. How many fit depends on the model, and more is an error. " +
+      'model is the name that Flow shows, such as ' +
       'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
       '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
@@ -237,7 +240,8 @@ const tools: Record<string, FlowTool> = {
       'whenever Flow has them for the model. With a finished video in references, Flow makes no new video from the prompt: it always edits that ' +
       'one, all of it or the part from video_start to video_end. The edit is a new item with only those seconds, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
       'start_frame and no length, and model must be the one that edits. The answer then has edit, video_start and video_end. ' +
-      'In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the woman of {{1}} holds the bag of {{2}}". Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
+      'In prompt, {{1}} points at the first of references, {{2}} at the second, such as "the woman of {{1}} holds the bag of {{2}}", and {{Charon}} at that voice of voices. ' +
+      'Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
     // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -249,7 +253,7 @@ const tools: Record<string, FlowTool> = {
         .describe(
           'What to make. {{1}} points at the first of references, {{2}} at the second, also more than once: Flow gets a mention of that ' +
             'picture there. A pointer to a video is an error: describe the video in words, such as "the video". The number has no spaces ' +
-            'or leading zero. {{ for anything else is an error, also without references, and nothing is started. The rest is sent as it is, at most with a space more next to a mention',
+            'or leading zero. {{Charon}} points at the voice Charon, which must be in voices, such as: the man says "Hello" with the voice of {{Charon}}. {{ for anything else is an error, also without references, and nothing is started. The rest is sent as it is, at most with a space more next to a mention',
         ),
       type,
       model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),

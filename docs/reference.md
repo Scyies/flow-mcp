@@ -13,7 +13,7 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
-| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video), `references` (pictures for an image or a video, and for a video also one video), and `video_start` and `video_end` (seconds, the part of that video to edit) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
+| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video), `references` (pictures for an image or a video, and for a video also one video), `voices` (names of Flow's voices, for a video with references), and `video_start` and `video_end` (seconds, the part of that video to edit) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, and the settings. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
@@ -93,10 +93,10 @@ file as from Flow's own menu entry "Original size" ("Tamanho original"). It neve
 
 **Quoting.** `flow_quote` sets the composer, the part of the project page where a person sets up a generation, reads what
 Flow then shows, and puts the earlier settings back. It takes about 6 s, and longer with
-pictures: 13 s with 14 references, but up to the limit of 40 s while the computer is very busy.
+pictures: 13 s with 14 references, but up to the limit of 40 s while the computer is very busy. Voices add about 0.5 s.
 
 - `total_credits` is Flow's price of all outputs together. Don't multiply it. It is for a prompt of text, with `start_frame` or
-  `references` if you gave them, and the same for every project.
+  `references` if you gave them, and the same for every project. `voices` didn't change it on 2026-12-13.
 - `count`, like the other settings in the answer, is what Flow highlights, not what you asked for. If the two differ, the
   call is an error.
 - What you leave out stays as the composer has it, or becomes what Flow picks when the rest doesn't allow it: for example,
@@ -171,7 +171,7 @@ was lost. Two files with the same name but another content get two items.
 - Every setting in the composer is the one that was asked for, and the price is not above `max_credits`. `0` allows only
   what is free.
 - The request that the click sends has this prompt, project, number of outputs and the model that the price belongs to, and
-  nothing attached but the start frame or the references that were asked for. The page checks that itself just before the request leaves. Meanwhile it stops every other request
+  nothing attached but the start frame, or the references and voices, that were asked for. The page checks that itself just before the request leaves. Meanwhile it stops every other request
   that isn't known to be harmless, so Flow's agent can't get the prompt either.
 
 `start_frame` is the media id of a picture in the project, for example from `flow_upload`. The video begins with it. The
@@ -201,18 +201,36 @@ It has the `ratio` that was asked for, also when the first video has another: Fl
 - The same check covers the request: this video, its seconds, the pictures and the prompt. The name of the model says nothing about
   the length of an edit, so the whole seconds in the request must also be those that the price is for.
 
+**Voices.** `voices` are names of Flow's own voices, for the people who speak in a video: `["Charon", "Kore"]`. Flow had 30 of them on
+2026-12-13, and says in a few words how each sounds, such as "Male, informative, lower pitch" for Charon. A name that Flow doesn't
+have is an error that lists all of them, so `flow_quote` with a made-up name shows the list, for nothing.
+
+- They go with `references` for `type: video`: with pictures for a new video, and with a video that Flow edits. For an image
+  they are an error, as Flow would drop them without a word. So they are without `references`, where Flow starts nothing, and with
+  `start_frame`, which is another mode of Flow.
+- Upper and lower case are the same. The answer has Flow's own spelling. The same voice twice is an error, and so is an empty list:
+  leave `voices` out instead.
+- Point at a voice with its name in double braces: "The man of {{1}} says 'Good morning' with the voice of {{Charon}}". A pointer to a voice that isn't
+  in `voices` is an error at once. A voice without a pointer goes along all the same, but nothing then says who speaks with it.
+- How many fit depends on the model and comes from Flow's price list. On 2026-12-13 it was 5 for a new video with Omni 1.2 Flash, 3 for
+  an edit with it, and 1 with Veo 3.1 Lite. More is an error, as Flow leaves out the rest without a word.
+- **It is unproven whether a voice has an effect with a Veo model.** Flow takes it in the request there, as with Omni.
+- A pointer changes the order of the voices as it does for pictures (see Pointers). The page's check covers the voices and their order too.
+- With a key that was used before, `voices` has to be as it was the first time, also in its order and in upper and lower case, like every other argument.
+- Only Flow's own voices are proven, not one that a person has made in Flow.
+
 **Pointers.** `{{1}}` in the prompt points at the first of `references`, `{{2}}` at the second: "The woman of {{1}} holds the bag
 of {{2}}". Flow then gets a real mention of that picture, as when a person types `@` and picks it. It works for an image and for a
 video, and the same pointer can be there more than once.
 
 - The number has no spaces and no leading zero. A pointer to something that isn't in `references` is an error at once, and nothing is started.
-- `{{` always begins a pointer, so a prompt can't have it for anything else, also without `references`. `{{bottle}}` and an open
-  `{{1` are errors. `}}` without a `{{` before it is text, because JSON ends that way, and so is a single brace.
+- `{{` always begins a pointer, so a prompt can't have it for anything else, also without `references`. A number is a reference, and
+  anything else the name of a voice. So `{{bottle}}` and an open `{{1` are errors. `}}` without a `{{` before it is text, because JSON ends that way, and so is a single brace.
 - The text reaches Flow as you wrote it, but a mention can get a space before and after it.
 - A mention changes the order of the pictures: Flow gets first those without a pointer, in the order of `references`, and then the
   others in the order of their last pointer. So don't use pointers and positions, such as "image 2", in one prompt. A position alone
   works for an image. For a video it is not safe: the wrong picture can be used.
-- Each pointer takes up to a second or so of the call's 40. Ten pictures with five pointers fit, but a very busy computer can be too
+- Each pointer takes up to a second or so of the call's 40. Ten pictures and two voices with seven pointers fit, but a very busy computer can be too
   slow for them. When the time runs out before the click, nothing was started and the key is free.
 
 `key` is a name that you choose for one generation, such as `shot-3-take-1`. A key clicks at most once, ever. Its record
