@@ -1,7 +1,7 @@
 // Sets Flow's composer and reads its quote: what a generation would cost. Nothing in here starts one.
 // The composer is at the bottom of a project page. Its settings button shows a summary and opens a popup with all
 // settings and the quote. Flow works the quote out in the page, in the same step that draws the settings.
-import type { Locator, Page, Route } from 'playwright-core';
+import { errors, type Locator, type Page, type Route } from 'playwright-core';
 import { ask, isUpload, itemsOf, keepAnswers, readProject, thumbnailOf } from './assets.ts';
 import { sleep } from './browser.ts';
 import type { FlowConfig } from './config.ts';
@@ -211,7 +211,12 @@ const closedBefore = (what: string, done: string) => new Error(`Flow's list of $
 
 /** Does this in Flow's open picker. A person who clicks beside the picker closes it, and then that is why the rest went wrong. */
 async function inPicker<T>(page: Page, what: string, done: string, work: () => Promise<T>): Promise<T> {
-  const picker = await shown(page.locator(PICKER), `its list of ${what}`, THIS_FILE);
+  const picker = page.locator(PICKER);
+  await picker.waitFor({ timeout: 10_000 }).catch((err) => {
+    if (!(err instanceof errors.TimeoutError)) throw err;
+    // A list that closes at once looks like one that never opened
+    throw new Error(`Flow does not show its list of ${what}. Either someone used the window, or Flow changed its page. If this happens every time, correct PICKER in ${THIS_FILE}`);
+  });
   try {
     return await work();
   } catch (err) {

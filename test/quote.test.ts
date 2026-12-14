@@ -782,8 +782,8 @@ test('when a person closes the list of pictures, the error says so and does not 
   }
 });
 
-test('a list of pictures that never opens is not a person who closed it', async () => {
-  await assert.rejects(pickItem(pickerPage({ isThere: false }).page, labels, bag), /Flow does not show its list of pictures\. If Flow changed its name, correct it in src\/quote\.ts/);
+test('a list of pictures that the server never saw open can have both causes', async () => {
+  await assert.rejects(pickItem(pickerPage({ isThere: false }).page, labels, bag), /Flow does not show its list of pictures\. Either someone used the window, or Flow changed its page\. If this happens every time, correct PICKER in src\/quote\.ts/);
 });
 
 test('an error while the list of pictures is open stays as it is, such as one about the part of a video', async () => {
