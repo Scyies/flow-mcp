@@ -760,6 +760,8 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
     [{ voices: ['Charon'], references: [own] }, /Only a video can have voices/],
   ] as [Partial<GenerateArgs>, RegExp][])
     await assert.rejects(flowGenerate(cfg, { ...fresh, ...wrong }, { turn, signal }), problem, JSON.stringify(wrong));
+  const right = { ...fresh, type: 'video' as const, prompt: '{{1}} as {{CHARON}}', references: [own], voices: ['Charon'] };
+  await assert.rejects(flowGenerate(cfg, right, { turn: () => Promise.reject(new Error('waits for the tab')), signal }), /waits for the tab/);
   // A used key that asks for something else is one too
   addGeneration(cfg, generation);
   await assert.rejects(flowGenerate(cfg, { ...fresh, key: generation.key, count: 3 }, { turn, signal }), /another generation: count was 1\.[^]*can have spent its price/);

@@ -416,6 +416,10 @@ test('the whole list of voices is read, although Flow draws only a part of it at
   };
   assert.deepEqual(read(listOf(all)), all.map((title) => `${title} Male`));
   assert.deepEqual(read(listOf(all.slice(0, 2))), ['Voice 0 Male', 'Voice 1 Male']);
+  // At its end at first, so what it shows are not the first ones until Flow draws again
+  const atItsEnd = listOf(all);
+  atItsEnd.scrollTop = atItsEnd.drawn = 1440;
+  assert.deepEqual(read(atItsEnd), all.map((title) => `${title} Male`));
   // Not yet there, and still the list of everything
   assert.equal(rowsFrom(listOf([]) as never, { from: 0, voice: '.voice' }), null);
   assert.equal(rowsFrom(listOf(all, false) as never, { from: 0, voice: '.voice' }), null);
