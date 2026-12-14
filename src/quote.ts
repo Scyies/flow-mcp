@@ -207,7 +207,8 @@ function itemIn(content: unknown, id: string, types: Item['type'][]): Item {
 
 const PICKER = 'flow-add-menu-popover-content';
 
-const closedBefore = (what: string, done: string) => new Error(`Flow's list of ${what} closed before the server had ${done}, so someone most likely used the window`);
+const closedBefore = (what: string, done: string) =>
+  new Error(`Flow's list of ${what} closed before the server had ${done}, so someone most likely used the window. If this happens every time, correct inPicker in ${THIS_FILE}`);
 
 /** Does this in Flow's open picker. A person who clicks beside the picker closes it, and then that is why the rest went wrong. */
 async function inPicker<T>(page: Page, what: string, done: string, work: () => Promise<T>): Promise<T> {

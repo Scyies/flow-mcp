@@ -740,20 +740,22 @@ test('arguments that are wrong whatever Flow shows are refused before Flow is ne
  * Flow's picker with one picture, which a click selects and a second one attaches. `closesAfter` is the step after which a
  * person closes it: from then on nothing in it is there.
  */
-function pickerPage({ closesAfter = '', isThere = true, attachesAtOnce = false } = {}) {
+function pickerPage({ closesAfter = '', isThere = true, attachesAtOnce = false, isSelected = false, failsAfter = '', diesAt = '' } = {}) {
   let isOpen = isThere;
-  let isSelected = false;
+  let isGone = false;
   const done: string[] = [];
   const step = (name: string) => {
     done.push(name);
     if (!isOpen) throw new errors.TimeoutError(`${name}: Timeout exceeded.`);
     if (name === closesAfter) isOpen = false;
+    isGone ||= name === diesAt;
+    if (isGone) throw new Error('the browser was closed');
   };
   const locator = (part: string): object => ({
     locator: (inner: string) => locator(/input|viewport|option/.exec(inner)?.[0] ?? part),
     filter: () => locator(part),
     and: () => ({ count: async () => 0 }),
-    count: async () => Number(isOpen),
+    count: async () => (isGone ? assert.fail('the browser was closed') : Number(isOpen)),
     waitFor: async ({ state = 'visible' } = {}) => void (state === 'detached' ? assert.equal(isOpen, false) : step(`${part} shown`)),
     fill: async () => step('search filled'),
     evaluate: async () => isSelected, // whether the row is selected
@@ -761,6 +763,7 @@ function pickerPage({ closesAfter = '', isThere = true, attachesAtOnce = false }
       step('row clicked');
       if (isSelected || attachesAtOnce) isOpen = false;
       isSelected = true;
+      if (failsAfter === 'row clicked') throw new errors.TimeoutError('click: Timeout exceeded.');
     },
   });
   return { page: { locator: () => locator('picker'), getByText: () => locator('text'), isClosed: () => false } as never, done };
@@ -775,10 +778,19 @@ test('a picture is picked, also when the click that should only select it attach
   }
 });
 
+test('a click that attached the picture counts, also when it seemed to fail', async () => {
+  await pickItem(pickerPage({ isSelected: true, failsAfter: 'row clicked' }).page, labels, bag);
+});
+
+test('a browser that was closed is not a person who closed the list of pictures', async () => {
+  for (const diesAt of ['picker shown', 'search filled'])
+    await assert.rejects(pickItem(pickerPage({ diesAt }).page, labels, bag), { message: 'the browser was closed' }, diesAt);
+});
+
 test('when a person closes the list of pictures, the error says so and does not blame a name in Flow', async () => {
   for (const closesAfter of ['picker shown', 'input shown', 'search filled', 'viewport shown']) {
     const { page } = pickerPage({ closesAfter });
-    await assert.rejects(pickItem(page, labels, bag), { message: 'Flow\'s list of pictures closed before the server had picked "bag.jpg", so someone most likely used the window' }, closesAfter);
+    await assert.rejects(pickItem(page, labels, bag), { message: 'Flow\'s list of pictures closed before the server had picked "bag.jpg", so someone most likely used the window. If this happens every time, correct inPicker in src/quote.ts' }, closesAfter);
   }
 });
 
