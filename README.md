@@ -1,7 +1,8 @@
 # flow-mcp
 
 An [MCP](https://modelcontextprotocol.io) server for [Google Flow](https://flow.google.com). It lets an AI agent such as
-Claude check your credits, ask for exact prices, generate images and videos, upload start frames and download the results.
+Claude check your credits, ask for exact prices, generate images and videos, edit a video, upload pictures and
+videos, and download the results.
 
 Flow has no public API. This server drives a browser of its own, signed in to your Google account, and runs it without a
 window.
@@ -18,6 +19,8 @@ Ask your agent things like:
 - *"What would an 8-second Veo 3.1 Lite clip in 9:16 cost?"*
 - *"Upload `~/Pictures/still.png` and make a video that begins with it. Spend 10 credits at most."*
 - *"Make a picture of the woman in `person.png` with the bag in `bag.png`."*
+- *"Now make a video of her with that bag. She says 'Good morning' with the voice Kore."*
+- *"Make the car in `street.mp4` red, but only from second 5 to 9. Ask me first what it costs."*
 - *"Download every video in my project to `~/Movies/flow`."*
 
 ## Careful with your credits
@@ -29,7 +32,7 @@ Only one tool can spend credits, `flow_generate`, and it is built not to surpris
 - **Never paid twice.** Each generation has a `key`. A call with a used key never clicks again. It reports what became of
   the first call, also after a timeout or a restart.
 - **Only what you asked for.** Just before the request leaves the browser, the page checks its prompt, model, project,
-  number of outputs, and its start frame or references. Anything else is stopped.
+  number of outputs, and its start frame, references or voices. Anything else is stopped.
 
 ## Requirements
 

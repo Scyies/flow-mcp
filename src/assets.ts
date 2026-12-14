@@ -214,6 +214,9 @@ export function outputsOf(project: any, { job, media_ids = [] }: { job: string; 
 /** The id of the click that made this medium, or null, for example for an upload. */
 export const jobOf = (project: any, id: string): string | null => (project[1] ?? []).find(({ 3: facts }: any) => facts[4] === id)?.[3][5] ?? null;
 
+/** Whether this video was uploaded. Flow's page looks at the same field, and a video that Flow made doesn't have it. */
+export const isUpload = (project: any, id: string): boolean => !!(project[2] ?? []).find((medium: any) => medium[0] === id)?.[7]?.[4];
+
 /** The name in the address of a medium's thumbnail. Flow's page shows it at another host, and at the end with the size. */
 export function thumbnailOf(project: any, id: string): string {
   const address = (project[2] ?? []).find((medium: any) => medium[0] === id)?.[5]?.[5];

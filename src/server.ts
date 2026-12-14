@@ -53,12 +53,39 @@ const setting = z.string().trim().min(1);
 // Arguments that several tools take
 const project = z.string().describe('The id of the project, from flow_projects');
 const type = z.enum(['image', 'video']).describe('What to make: image or video');
-const length = z.int().positive().describe('The length of a video in seconds. Only for a video');
+const length = z.int().positive().describe('The length of a video in seconds. Only for a new video: leave it out with a video in references');
 const start_frame = z.string().describe('Only for a video: the media_id of a picture in the project that the video begins with');
 const references = z
   .array(z.string())
   .min(1)
-  .describe('Only for an image: the media_ids of pictures in the project that the image is made after, in the order in which the prompt names them');
+  .describe(
+    'The media_ids of finished pictures in this project, for an image or a video, such as a person and a product that must stay the ' +
+      'same. Cannot be used with start_frame. Point at one in ' +
+      'the prompt of flow_generate: {{1}} is the first of them. A position in words, such as "image 2", works only for an image. For a ' +
+      'video it is not safe: the wrong picture can be used. A pointer changes the order in which Flow gets the pictures, so never mix the ' +
+      'two in one prompt. With type video, one of them can be a finished video. Flow then always edits that video, and uses the pictures for ' +
+      'it. {{n}} counts the video too, but a pointer to it is an error: describe it in words',
+  );
+const voices = z
+  .array(setting)
+  .min(1)
+  .describe(
+    "Only for a video with references: the names of Flow's voices for the people who speak in it, such as Charon, each once. Upper and lower " +
+      'case are the same. Point at one in the prompt of flow_generate with its name: {{Charon}}. A name that Flow does not have is an error that lists all of ' +
+      'them, with what Flow says about each, so ask flow_quote with a made-up name, and any picture in references, to see them. Cannot be used for an image or with start_frame. ' +
+      'A person speaks with the voice also when it does not fit how they look, so choose one that does',
+  );
+const video_start = z
+  .number()
+  .nonnegative()
+  .describe('Only with a finished video in references: the second of that video where the edit begins, also with a fraction, such as 2.5. Left out: its start');
+const video_end = z
+  .number()
+  .nonnegative()
+  .describe(
+    'Only with a finished video in references: the second of that video where the edit ends, also with a fraction. Left out: its end. ' +
+      'The result has only the seconds from video_start to here',
+  );
 const count = z.int().positive().describe('How many outputs. The price is that of all of them together');
 
 /**
@@ -119,7 +146,8 @@ const tools: Record<string, FlowTool> = {
       'or one that starts with ~/, and is made when it is missing. name is the whole file name with its ending; without it ' +
       'the name is made from the title and the media id. A file that exists is an error, unless overwrite is true. Returns ' +
       'the path of the file, its duration in seconds (videos), width, height and codecs, and the prompt and model that ' +
-      'made it, which are null for an upload. credits_spent is what this one output has cost, unknown when that is not settled, and ' +
+      'made it, which are null for an upload. A pointer such as {{1}} comes back as the title of its picture, so write the pointers ' +
+      'again before you use that prompt once more. credits_spent is what this one output has cost, unknown when that is not settled, and ' +
       'null for what flow_generate did not make. Several downloads can run at the same time, but ' +
       'start at most 10 at once: each needs about 4 s of the one Flow tab. Spends no credits.',
     // Destructive: with overwrite, it replaces a file on this computer
@@ -168,11 +196,11 @@ const tools: Record<string, FlowTool> = {
     description:
       "Gives Google Flow's exact price of a planned generation, and generates nothing. project is the id of the project, " +
       'from flow_projects, type is image or video, and count is the number of outputs. total_credits is the price of all ' +
-      'outputs together: never multiply it by count. start_frame, for a video only, is the media_id of a picture in the project that the ' +
-      'video begins with. references, for an image only, are the media_ids of pictures in the project that the image is made after, such as a ' +
-      'person and a product that must stay the same: say in the prompt what to take from which one, in their order. model is the name that Flow shows, such as ' +
-      'Omni 1.2 Flash (video) or Nano Banana 3 (image); ratio is such as 9:16; resolution such as 720p (video) or 2k ' +
-      '(image); length is in seconds, for a video only. What you leave out stays as Flow has it now, which a person can ' +
+      'outputs together: never multiply it by count. With a finished video in references, Flow edits that video. The answer then has edit: true, ' +
+      'the model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow ' +
+      'takes. Leave length out then, and model too, or give the one that edits. A video that is longer than Flow can edit needs video_start ' +
+      'and video_end. Too many pictures or voices for the model, or seconds that are too few or too many, are an error with the limit. ' +
+      'What you leave out stays as Flow has it now, which a person can ' +
       'have changed, or becomes what Flow picks for the rest, so give all of it when the price matters. The answer has every setting as Flow shows it. Something ' +
       'that Flow does not offer is an error that lists what it offers. The settings that Flow had before are put back: ' +
       'settings_restored says whether that worked. Spends no credits.',
@@ -182,12 +210,15 @@ const tools: Record<string, FlowTool> = {
       type,
       model: setting
         .optional()
-        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now'),
+        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now, or the one that edits when references has a video'),
       ratio: setting.optional().describe('The aspect ratio, such as 9:16. Left out: as Flow has it now'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Left out: as Flow has it now'),
       length: length.optional(),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      voices: voices.optional(),
+      video_start: video_start.optional(),
+      video_end: video_end.optional(),
       count,
     }),
     run: inTurn(flowQuote, requireComposable),
@@ -201,7 +232,11 @@ const tools: Record<string, FlowTool> = {
       'what became of the first call. So after a timeout or an error, call again with the same key and the same arguments. A new ' +
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
-      'whenever Flow has them for the model. prompt is sent as it is. Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
+      'whenever Flow has them for the model. With a finished video in references, Flow makes no new video from the prompt: it always edits that ' +
+      'one, all of it or the part from video_start to video_end. The edit is a new item with only those seconds, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
+      'start_frame and no length, and model must be the one that edits. The answer then has edit, video_start and video_end. ' +
+      'prompt says with {{1}} what the first of references is for, and with {{Charon}} who speaks with that voice. ' +
+      'Returns job, state (submitted, refused or unknown), the media_ids of the outputs, ' +
       'the price, and the credits before and after. credits_spent is unknown when the balance does not settle it. flow_wait waits for the outputs.',
     // Destructive: it spends credits, which no tool gives back. Idempotent: a key that was used before starts nothing
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
@@ -210,14 +245,22 @@ const tools: Record<string, FlowTool> = {
       prompt: z
         .string()
         .refine((text) => text.trim() !== '', 'The prompt is empty')
-        .describe('What to make. It is sent to Flow as it is'),
+        .describe(
+          'What to make. {{1}} points at the first of references, {{2}} at the second, such as "the woman of {{1}} holds the bag of ' +
+            '{{2}}", also more than once: Flow gets a mention of that ' +
+            'picture there. A pointer to a video is an error: describe the video in words, such as "the video". The number has no spaces ' +
+            'or leading zero. {{Charon}} points at the voice Charon, which must be in voices, such as: the man says "Hello" with the voice of {{Charon}}. {{ for anything else is an error, also without references, and nothing is started. The rest is sent as it is, at most with a space more next to a mention',
+        ),
       type,
       model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),
       ratio: setting.describe('The aspect ratio, such as 9:16'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Needed whenever Flow has it for the model'),
-      length: length.optional().describe('The length of a video in seconds. Needed whenever Flow has it for the model'),
+      length: length.optional().describe('The length of a new video in seconds. Needed whenever Flow has it for the model. Leave it out with a video in references'),
       start_frame: start_frame.optional(),
       references: references.optional(),
+      voices: voices.optional(),
+      video_start: video_start.optional(),
+      video_end: video_end.optional(),
       count,
       max_credits: z
         .int()
