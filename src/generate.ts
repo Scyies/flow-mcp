@@ -17,7 +17,7 @@ const THIS_FILE = 'src/generate.ts';
 
 /** Flow's requests that start a generation of each kind, by the names of the procedures that they call. */
 const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b', edit: 'jIps6' };
-/** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in the picker for a start frame. */
+/** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in Flow's picker. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
 /** The numbers that these settings have in Flow's request. Flow has more ratios: one that isn't here is not checked there. */

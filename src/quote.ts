@@ -37,7 +37,7 @@ const ALL_SAVED = 'flow-prompt-box-';
  */
 export type Attached = { start_frame?: string; references?: string[]; voices?: string[] } & Seconds;
 /** The part of the video in the references that Flow has to edit. Without a start it begins with the video, and without an end it goes to its end. */
-export type Seconds = { video_start?: number; video_end?: number };
+type Seconds = { video_start?: number; video_end?: number };
 /** All that the composer of a project is set to, as the arguments of a call say it. */
 type Composed = { project: string } & Attached & Wanted;
 
