@@ -214,7 +214,8 @@ have is an error that lists all of them, so `flow_quote` with a made-up name, an
   in `voices` is an error at once. A voice without a pointer goes along all the same, but nothing then says who speaks with it.
 - How many fit depends on the model and comes from Flow's price list. On 2026-12-13 it was 5 for a new video with Omni 1.2 Flash, 3 for
   an edit with it, and 1 with Veo 3.1 Lite. More is an error, as Flow leaves out the rest without a word.
-- **It is unproven whether a voice has an effect with a Veo model.** Flow takes it in the request there, as with Omni.
+- A voice works with Omni 1.2 Flash and with Veo 3.1 Lite (heard on 2026-12-14). It wins over the picture: a bearded man with the voice of
+  Zephyr, a woman, spoke with hers. So choose a voice that fits the person.
 - A pointer changes the order of the voices as it does for pictures (see Pointers). The page's check covers the voices and their order too.
 - With a key that was used before, `voices` has to be as it was the first time, also in its order and in upper and lower case, like every other argument.
 - Only Flow's own voices are proven, not one that a person has made in Flow.

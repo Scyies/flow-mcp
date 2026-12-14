@@ -72,7 +72,7 @@ const voices = z
     "Only for a video with references: the names of Flow's voices for the people who speak in it, such as Charon, each once. Upper and lower " +
       'case are the same. Point at one in the prompt of flow_generate with its name: {{Charon}}. A name that Flow does not have is an error that lists all of ' +
       'them, with what Flow says about each, so ask flow_quote with a made-up name, and any picture in references, to see them. Cannot be used for an image or with start_frame. ' +
-      'It is unproven whether a voice has an effect with a Veo model: Flow takes it there, but nobody has heard the result',
+      'A person speaks with the voice also when it does not fit how they look, so choose one that does',
   );
 const video_start = z
   .number()
