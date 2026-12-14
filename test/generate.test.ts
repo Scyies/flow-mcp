@@ -275,17 +275,20 @@ test('stops an edit with something in a field next to its outputs, and pictures 
 // Real, from 2026-12-13, with other ids and titles: 10-paid-mention, 19-mention-order (o1, o3, o4) and 02-mentions (p1, p3)
 const titled = [{ id: own, title: 'cup 1.jpg' }, { id, title: 'bag 2.jpg' }, { id: project, title: 'hat 3.jpg' }].map((picture) => ({ ...picture, type: 'image' as const, thumbnail: 'x' }));
 const [cup, bag, hat] = titled.map(({ id, title }) => [null, [[id, title]]]);
-const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), titled), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length)) });
+const pointed = (text: string) => ({ prompt: inFlow(partsOf(text, titled.length), { references: titled }), references: orderOf(titled.map(({ id }) => id), partsOf(text, titled.length)) });
 const mentionedVideo = (parts: unknown[], ...pictures: string[]) => referencedVideos(referencedVideo(...pictures).with(0, [null, null, [parts]]));
 const mentionedImage = (parts: unknown[], ...pictures: string[]) => images(withPictures(...pictures).with(8, [parts]));
 const anImageOfThree = { ...anImage, use: 'imageFromReferences' as const };
 
+/** The parts of a prompt, shorter: a text, or the place of a picture. */
+const split = (text: string, references: number) => partsOf(text, references).map((part) => (part.kind === 'text' ? part.text : part.at));
+
 test('splits a prompt at its pointers, and leaves one without any as it is', () => {
-  assert.deepEqual(partsOf('Show {{2}} and {{1}}', 2), ['Show ', 1, ' and ', 0]);
-  assert.deepEqual(partsOf('{{1}}{{10}}{{1}}', 10), [0, 9, 0]);
+  assert.deepEqual(split('Show {{2}} and {{1}}', 2), ['Show ', 1, ' and ', 0]);
+  assert.deepEqual(split('{{1}}{{10}}{{1}}', 10), [0, 9, 0]);
   // Compact JSON ends with two braces, so only {{ begins a pointer
-  for (const text of [prompt, 'one {1} @cup\n', '{"light":{"from":"left"}}', '1}} and }}']) assert.deepEqual(partsOf(text, 0), [text]);
-  assert.deepEqual(partsOf('{"who":{"is":"{{1}}"}}', 1), ['{"who":{"is":"', 0, '"}}']);
+  for (const text of [prompt, 'one {1} @cup\n', '{"light":{"from":"left"}}', '1}} and }}']) assert.deepEqual(split(text, 0), [text]);
+  assert.deepEqual(split('{"who":{"is":"{{1}}"}}', 1), ['{"who":{"is":"', 0, '"}}']);
 });
 
 for (const [text, count, problem] of [
@@ -352,7 +355,7 @@ test('a pointer in an edit counts the video too, and Flow\'s list of pictures do
   // 04-pointer-video-first: the video first, and a mention of the first of two pictures
   const items = [{ ...titled[2], type: 'video' as const }, titled[0], titled[1]];
   const parts = partsOf('Replace the cube with {{2}}. Keep the rest.', 3);
-  const asked = { ...anEdit, prompt: inFlow(parts, items), references: orderOf([project, own, id], parts).filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3, rate: 24 } };
+  const asked = { ...anEdit, prompt: inFlow(parts, { references: items }), references: orderOf([project, own, id], parts).filter((one) => one !== project), video: { id: project, start: 0, end: 3, seconds: 3, rate: 24 } };
   const text = [['Replace the cube with '], cup, [' . Keep the rest.']];
   const output = (parts: unknown[], ...pictures: string[]) => editedVideo(threeSeconds.with(1, project), pictures).with(1, [null, null, [parts]]);
   claim(edits(output(text, id, own)), asked);

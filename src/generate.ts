@@ -9,7 +9,7 @@ import type { FlowConfig } from './config.ts';
 import { addGeneration, creditsSpent, dropGeneration, foundOutputs, keyUsed, readGeneration, reportOn, updateGeneration, type Asked, type Generation } from './generations.ts';
 import { shown } from './labels.ts';
 import { inFlow, orderOf, partsOf, type FlowPart, type Part } from './prompt.ts';
-import { onlyReads, pickItem, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Item, type Quoted, type Settings, type Use } from './quote.ts';
+import { onlyReads, pickItem, readCredits, requireComposable, RESOLUTIONS, useOf, usesOf, withComposer, type Quoted, type Settings, type Use } from './quote.ts';
 import type { Call } from './tab-lock.ts';
 import { inFlowTab, type FlowTab } from './tab.ts';
 
@@ -58,7 +58,7 @@ async function generate(cfg: FlowConfig, args: GenerateArgs, signal: AbortSignal
     return await withComposer(
       cfg,
       args,
-      references?.filter((_, i) => parts.includes(i)),
+      references?.filter((_, i) => parts.some((part) => part.kind === 'references' && part.at === i)),
       (tab, quoted) => start(cfg, args, tab, quoted, signal, (record) => void (mine = record)),
       (page) => page.addInitScript({ content: `(${watchGenerations})(${JSON.stringify(HARMLESS)}, ${claim})` }),
     );
@@ -88,7 +88,7 @@ export async function start(
       throw new Error(`Give the ${name} too: Flow shows ${quoted.quote[name]}. Nothing was started`);
   const total = quoted.quote.total_credits;
   if (total > max_credits) throw new Error(`This costs ${total} credits, and max_credits is ${max_credits}. Nothing was started`);
-  const credits = await compose(tab, parts, quoted.references, signal);
+  const credits = await compose(tab, parts, quoted, signal);
   if (total > credits) throw new Error(`This costs ${total} credits, and the account has ${credits}. Nothing was started`);
   // A person can click in the window too. So the page lets a start out only when the record is there (see click)
   const job = randomUUID().toUpperCase(); // as Flow's page writes its own
@@ -175,14 +175,14 @@ async function repeat(cfg: FlowConfig, known: Generation, asked: Asked) {
  * has no record yet. So an error leaves the key free. Gives the balance. Two guards are on: the page's hold, which also
  * stays when this server ends, and the route of `withComposer`, which also stays when the page loads again.
  */
-async function compose(tab: FlowTab, parts: Part[], pictures: Item[], signal: AbortSignal): Promise<number> {
+async function compose(tab: FlowTab, parts: Part[], quoted: Quoted, signal: AbortSignal): Promise<number> {
   const { page } = tab;
   let typed = 0;
   // A person's click empties the box. Flow's request can stay away then: it asks for a token first, and that can't leave either
   const isEmptied = async () => {
     const before = parts.slice(0, typed);
-    const mentions = before.filter((part) => typeof part === 'number').length;
-    if (!mentions && !before.join('').trim()) return false;
+    const mentions = before.filter((part) => part.kind !== 'text').length;
+    if (!mentions && !before.some((part) => part.kind === 'text' && part.text.trim())) return false;
     const isWhole = (box: Element, mentions: number) => !!box.textContent?.trim() && box.querySelectorAll('[data-mention-id]').length >= mentions;
     return !(await promptBox(page).evaluate(isWhole, mentions, { timeout: 1_000 }).catch(() => true));
   };
@@ -190,7 +190,7 @@ async function compose(tab: FlowTab, parts: Part[], pictures: Item[], signal: Ab
     await hold(page);
     while (typed < parts.length) {
       requireTime(tab, signal);
-      await typePart(tab, parts, typed, pictures);
+      await typePart(tab, parts, typed, quoted);
       typed++;
       if (await isEmptied()) throw new Error('What was typed before is gone');
     }
@@ -217,7 +217,7 @@ const EMPTIED = "Flow's prompt box was emptied during the call, so someone most 
 const promptBox = (page: Page) => page.locator('flow-prompt-box [role=textbox]');
 
 /** Types one part of the prompt: a text, or the mention of a picture for a pointer. `claim` checks all of it in the request. */
-async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, pictures: Item[]): Promise<void> {
+async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, parts: Part[], i: number, quoted: Pick<Quoted, 'references'>): Promise<void> {
   const part = parts[i];
   const box = promptBox(page);
   if (i === 0) {
@@ -230,19 +230,21 @@ async function typePart({ page, labels }: Pick<FlowTab, 'page' | 'labels'>, part
       getSelection()!.selectAllChildren(box);
       getSelection()!.collapseToEnd();
     });
-  if (typeof part === 'string') {
+  if (part.kind === 'text') {
+    const { text } = part;
     // In one piece, as Enter would start the generation. But Flow's box drops line breaks that come without other text
-    if (part.trim() || !part.includes('\n')) await page.keyboard.insertText(part);
-    else for (const char of part) await (char === '\n' ? page.keyboard.press('Shift+Enter') : page.keyboard.insertText(char));
+    if (text.trim() || !text.includes('\n')) await page.keyboard.insertText(text);
+    else for (const char of text) await (char === '\n' ? page.keyboard.press('Shift+Enter') : page.keyboard.insertText(char));
     return;
   }
   // Flow opens its picker only for an @ that is typed after a space or at the start of a line
   const before = parts[i - 1];
-  if (typeof before === 'string' && !/[ \n]$/.test(before)) await page.keyboard.insertText(' ');
+  if (before?.kind === 'text' && !/[ \n]$/.test(before.text)) await page.keyboard.insertText(' ');
   await page.keyboard.type('@');
-  const { id, title } = pictures[part];
-  await pickItem(page, labels, pictures[part]);
-  const earlier = parts.slice(0, i).filter((other) => other === part).length;
+  const item = quoted[part.kind][part.at];
+  const { id, title } = item;
+  await pickItem(page, labels, item);
+  const earlier = parts.slice(0, i).filter((other) => other.kind === part.kind && other.at === part.at).length;
   await shown(box.locator(`[data-mention-id="${id}"]`).nth(earlier), `the mention of ${JSON.stringify(title)} in the prompt`, THIS_FILE);
 }
 
@@ -308,7 +310,8 @@ type Armed = {
 };
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
-function armedFor(id: string, { type, project, count, start_frame: frame, references, video_start, video_end }: Asked, parts: Part[], { quote, prices, references: items }: Quoted): Armed {
+function armedFor(id: string, { type, project, count, start_frame: frame, references, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
+  const { quote, prices, references: items } = quoted;
   const use = useOf(type, { start_frame: frame, references: items });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
@@ -318,7 +321,7 @@ function armedFor(id: string, { type, project, count, start_frame: frame, refere
   const video = edited && { id: edited.id, start: video_start ?? quote.video_start!, end: video_end ?? quote.video_end!, seconds: quote.length!, rate: edited.rate! };
   // A pointer counts the video too, but Flow has it in another place than the pictures
   const order = references && orderOf(references, parts).filter((id) => id !== edited?.id);
-  return { id, use, procedure: START[use], type, frame, references: order, video, project, prompt: inFlow(parts, items), count, models, ...numbers, state: 'held' };
+  return { id, use, procedure: START[use], type, frame, references: order, video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
 }
 
 /**
