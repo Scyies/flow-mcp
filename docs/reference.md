@@ -121,18 +121,18 @@ list. Flow then always edits that video, and uses the pictures for it. `flow_gen
   depends on the whole seconds and the resolution.
 - Flow changes or drops some things without a word. Here they are errors: a video for an image, two videos, a `model` that doesn't
   edit, `length` with a video, and more pictures than an edit takes.
-- A video, or a part of one, that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit had 3 to 15 s, or 3
-  to 10 s with Flow's smallest plan, and at most 5 pictures. These limits, like the model that edits, come from Flow's price
-  list. Flow gives a length that is a little too long, such as 3.02 s for 3 s, so up to 0.1 s over the limit is fine
-  when no `video_end` was given.
+- A video, or a part of one, that is too short or too long is an error with its length and Flow's limit. On 2026-12-13 an edit
+  had 3 to 15 s, or 3 to 10 s with Flow's smallest plan, and at most 5 pictures. These limits, like the model that edits, come
+  from Flow's price list. Flow gives a length that is a little too long, such as 3.02 s for 3 s, so up to 0.1 s over the limit is
+  fine when no `video_end` was given.
 - `video_start` and `video_end` choose the part that Flow edits, in seconds of the video and with fractions if you want. Without a
   start it begins with the video, and without an end it goes to the end. A video that is longer than Flow can edit needs them. They
   are errors without a video in `references`, and so is an end that is not after the start or not in the video.
 - Flow cuts at whole frames: it counts 30 a second for an uploaded video and 24 for one that it made. So the edit can begin and end
   up to 0.05 s from the seconds that were asked for, and more is an error. The answer has the seconds where Flow's trim bar stands.
 - Flow can show the price of 3 s and ask for 4 s when a part is a little shorter than whole seconds, such as 3.99 s. The server then
-  moves an end that you gave by a frame, so that both are the same. It can't for a whole video that ends like that, such as
-  one of 5.99 s: that is an error, which gives a `video_end` to use.
+  moves a start or an end that you gave by a frame, so that both are the same. It can't for a whole video that ends like that,
+  such as one of 5.99 s: that is an error, which gives a `video_end` to use.
 
 Flow leaves out the year of the reset date, so `credits_reset` uses the year that puts it nearest to now. A free account
 gets new credits every day, and Flow shows only the time: then it is the next time.
