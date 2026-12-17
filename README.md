@@ -87,6 +87,7 @@ This works in PowerShell too. For other clients, add this to their MCP configura
 | `flow_projects` | Lists your projects | no |
 | `flow_project_create` | Makes a project. No tool can delete one | no |
 | `flow_assets` | Lists everything in a project | no |
+| `flow_models` | The models Flow offers your account, what each takes, and their prices, so you choose one | no |
 | `flow_quote` | The exact price of a planned generation, and generates nothing | no |
 | `flow_generate` | Starts one generation, with a credit limit and a key | **yes** |
 | `flow_wait` | Waits until generations are finished | no |
@@ -94,7 +95,7 @@ This works in PowerShell too. For other clients, add this to their MCP configura
 | `flow_download` | Saves an image or video in its original size, with no Save dialog | no |
 | `flow_stop` | Closes the browser. You stay signed in | no |
 
-A usual run: `flow_quote` → `flow_generate` → `flow_wait` → `flow_download`. Each tool explains its arguments to the agent.
+A usual run: `flow_models` (the user picks a model) → `flow_quote` → `flow_generate` → `flow_wait` → `flow_download`. Each tool explains its arguments to the agent.
 The exact behaviour is in the [reference](docs/reference.md).
 
 ## Good to know

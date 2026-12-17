@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { errors } from 'playwright-core';
 import { labelsFor } from '../src/labels.ts';
-import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pickItem, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireRoom, requireSet, rowsFrom, settingsOf, totalsOf, useOf, usesOf, voicesNamed, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
+import { checkedTotal, editorFor, fits, hasAll, isOption, keepUnsaved, nextDrag, onlyReads, pickItem, pictureFor, planCut, readPrices, readQuote, referencesFor, requireComposable, requireEditRoom, requireFramesRoom, requireRoom, requireSet, rowsFrom, settingsOf, totalsOf, useOf, usesOf, voicesNamed, wholeSeconds, type Cut, type Item, type Popup, type Prices, type Settings } from '../src/quote.ts';
 
 const labels = await labelsFor({ evaluate: async () => 'pt' } as never, null);
 
@@ -262,6 +262,7 @@ test('each kind of generation has its own name', () => {
   assert.equal(useOf('image', { references: [picture] }), 'imageFromReferences');
   assert.equal(useOf('video', {}), 'video');
   assert.equal(useOf('video', { start_frame: 'a' }), 'videoFromFrame');
+  assert.equal(useOf('video', { start_frame: 'a', end_frame: 'b' }), 'videoFromFrames');
   assert.equal(useOf('video', { references: [picture] }), 'videoFromReferences');
   for (const references of [[clip], [clip, picture], [picture, clip]]) assert.equal(useOf('video', { references }), 'edit');
 });
@@ -282,6 +283,27 @@ const videoPrices: Prices = { models: [[null, null, null, [], [
     use(all(10), { video: [[[[1, 6]], [[1, 6, 18, 19]], [[1, 6, 18]]]], most: 3, length: 8, resolution: [[1]] }).with(0, 'veo_3_1_r2v_lite'),
   ]],
 ], []]], plan: 2 };
+
+// HTrJv, 2026-12-16: Omni has a first and a last frame (1, 5, 7) only up to 10 s, and Veo only for 8 s
+const framesPrices: Prices = { models: [[null, null, null, [], [
+  ['Omni 1.2 Flash', [
+    use(all(15), { video: [[[[1, 5, 7]]]], length: 5, resolution: [[1]] }).with(0, 'macaron_cookie_i2v_fl_5s'),
+    use(all(30), { video: [[[[1, 5, 7]]]], length: 10, resolution: [[1]] }).with(0, 'macaron_cookie_i2v_fl_10s'),
+    use(all(60), { video: [[[[1, 5]]]], length: 15, resolution: [[1]] }).with(0, 'macaron_cookie_i2v_15s'),
+  ]],
+  ['Veo 3.1 - Lite', [use(all(10), { video: [[[[1, 5, 7]]]], length: 8, resolution: [[1]] }).with(0, 'veo_3_1_interpolation_lite')]],
+], []]], plan: 2 };
+
+test('a video between two frames has its own prices and lengths in the list', () => {
+  const omni = { ...omniSettings, resolution: '720p', length: 5, count: 1 };
+  assert.deepEqual(totalsOf(framesPrices, omni, 'videoFromFrames'), [15]);
+  assert.deepEqual(totalsOf(framesPrices, { ...omni, count: 2 }, 'videoFromFrames'), [30]);
+  requireFramesRoom(framesPrices, omni);
+  requireFramesRoom(framesPrices, { ...omni, model: 'Veo 3.1 - Lite', length: 8 });
+  // A first-frame price never stands in for one with both frames
+  assert.throws(() => requireFramesRoom(framesPrices, { ...omni, length: 15 }), /between two frames with Omni 1.2 Flash at 720p only 5, 10 s long, not 15 s/);
+  assert.throws(() => requireFramesRoom(framesPrices, { ...omni, resolution: '360p' }), /does not make a video between two frames with Omni 1.2 Flash at 360p/);
+});
 
 test('pictures to video use their own prices and reference limits from Flow', () => {
   const settings = { ...omniSettings, resolution: '360p', length: 3, count: 1 };

@@ -13,8 +13,9 @@ What each tool does exactly, and what happens when something goes wrong. To get 
 | `flow_assets` | `project`, an id from `flow_projects` | `account`, and `items`: everything in the project, the newest first, each with `media_id`, `type`, `title` and `state`. |
 | `flow_download` | `project`, `media_id` from `flow_assets`, `folder`, and if you want `name` and `overwrite` | `account`, the `path` of the saved file, its `duration` in seconds, `width`, `height` and `codecs`, and the item's `media_id`, `prompt`, `model`, `project`, and `credits_spent` for what `flow_generate` made. |
 | `flow_upload` | `project` and `file`, a picture or a video on this computer, and `decision` (`continue` or `abort`) when the user was asked | `account`, `project`, `media_id`, `type`, `title`, `state`, `uploaded` (`false` when the project had it already), and `rights_form`. While the upload still runs: `state`, `file`, `size`, `seconds`, `percent_sent`, `seconds_left`, and `ask_user` when the user has to decide. |
-| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` (for a video), `references` (pictures for an image or a video, and for a video also one video), `voices` (names of Flow's voices, for a video with references), and `video_start` and `video_end` (seconds, the part of that video to edit) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), what you gave of `start_frame`, `references` and `voices`, and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
-| `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, the settings, and what you gave of `start_frame`, `references` and `voices`. For an edit of a video also `edit`, `video_start` and `video_end`. |
+| `flow_models` | `project`, any project of the account | `account`, `plan`, and `models`: each model that has a price for this plan, with `type`, `model` (the name `flow_quote` takes), `modes` and `edits_video`. `modes` has `prompt`, `start_frame`, `start_frame+end_frame` and `references` for what the model takes, each with `credits` for one output: by resolution and length for a video, one number for an image. `references` also has `most_references`, and for a video `most_voices`. |
+| `flow_quote` | `project`, `type` (`image` or `video`), `count`, and if you want `model`, `ratio`, `resolution`, `length` (seconds, for a video), `start_frame` and `end_frame` (for a video), `references` (pictures for an image or a video, and for a video also one video), `voices` (names of Flow's voices, for a video with references), and `video_start` and `video_end` (seconds, the part of that video to edit) | `account`, `project`, `total_credits` as a number, every setting as Flow shows it (`type`, `model`, `ratio`, `resolution`, `length`, `count`), what you gave of `start_frame`, `end_frame`, `references` and `voices`, and `settings_restored`. For an edit of a video also `edit`, `video_start` and `video_end`. |
+| `flow_generate` | as for `flow_quote`, all of it, and `prompt`, `max_credits` and `key` | **Can spend credits.** Starts one generation and answers when Flow has taken it, before the media are ready: `job`, `state` (`submitted`, `refused` or `unknown`), `media_ids`, `total_credits`, `credits_before`, `credits_after`, `credits_spent`, the settings, and what you gave of `start_frame`, `end_frame`, `references` and `voices`. For an edit of a video also `edit`, `video_start` and `video_end`. |
 | `flow_wait` | `jobs`, ids from `flow_generate` | `all_settled`, `account`, `credits_now`, and `jobs`: each with its `state` (`working`, `done`, `failed`, `unknown` or `lost`), the `media_ids` that are finished, and what failed or is missing. After at most 50 s, finished or not. |
 | `flow_stop` | none | `browser`: `stopped`, or `not-running` when there was nothing to close. The profile stays signed in. |
 
@@ -179,6 +180,16 @@ was lost. Two files with the same name but another content get two items.
 
 `start_frame` is the media id of a picture in the project, for example from `flow_upload`. The video begins with it. The
 page checks before the request leaves that this picture is in it, and no other.
+
+`end_frame`, with a `start_frame`, is the picture that the video ends with: Flow makes the video between the two. It can be
+the same picture. Flow's price list has a last frame only together with a first one, so `end_frame` alone is an error. It
+has fewer lengths too: on 2026-12-16 Omni 1.2 Flash took both frames only from 3 to 10 s, and Veo 3.1 - Lite at 8 s. Another
+length is an error that lists those Flow has, before anything is attached. The request is another one than for a first frame
+(`nprQif`), and the page checks that both pictures are in it, each at its own end.
+
+**Choosing the model.** The model decides the look and the price, so it is the user's choice. `flow_models` reads Flow's price
+list for the account and lists every model with what it takes and its credits. The tools ask the agent to show that to the
+user and ask, unless the user named a model. The server never picks one.
 
 `references` are the media ids of finished pictures in this project, for an image or a video, such as a person and a
 product that must stay the same. Flow gets them in the order given, unless the prompt has pointers (see below), and the

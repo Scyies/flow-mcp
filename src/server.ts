@@ -17,6 +17,7 @@ import { loadConfig, type FlowConfig } from './config.ts';
 import { fileName, flowDownload, folderPath } from './download.ts';
 import { flowProjectCreate, flowProjects, projectName } from './projects.ts';
 import { flowGenerate } from './generate.ts';
+import { flowModels } from './models.ts';
 import { flowQuote, requireComposable } from './quote.ts';
 import { flowStatus } from './status.ts';
 import { projectPage } from './tab.ts';
@@ -55,6 +56,14 @@ const project = z.string().describe('The id of the project, from flow_projects')
 const type = z.enum(['image', 'video']).describe('What to make: image or video');
 const length = z.int().positive().describe('The length of a video in seconds. Only for a new video: leave it out with a video in references');
 const start_frame = z.string().describe('Only for a video: the media_id of a picture in the project that the video begins with');
+const end_frame = z
+  .string()
+  .describe(
+    'Only for a video with start_frame: the media_id of a picture in the project that the video ends with, so Flow makes the video between the two. ' +
+      'It can be the same picture as start_frame. Some lengths have no last frame: flow_models lists those that do',
+  );
+/** The model is the user's choice, as it decides the look and the price. */
+const CHOOSE_MODEL = 'Never choose it yourself: unless the user named one, show them flow_models and ask';
 const references = z
   .array(z.string())
   .min(1)
@@ -192,11 +201,23 @@ const tools: Record<string, FlowTool> = {
     }),
     run: flowUpload,
   }),
+  flow_models: tool({
+    description:
+      'Lists the models that Google Flow offers this account for images and videos, from Flow\'s own price list, so that the user can ' +
+      'choose one. For each model, modes says what it can be given: prompt (text alone), start_frame, start_frame+end_frame and references ' +
+      '(with the most pictures and voices), with the credits of one output: for a video by resolution and length, for an image one number. ' +
+      'edits_video says whether it is the model that edits a video in references. Show this to the user and ask which model to use ' +
+      'before the first flow_quote or flow_generate of a piece of work, unless they named one. project is any project of the account, ' +
+      'from flow_projects. Spends no credits.',
+    annotations: READS,
+    input: z.strictObject({ project }),
+    run: inTurn(flowModels, ({ project }) => projectPage(project)),
+  }),
   flow_quote: tool({
     description:
       "Gives Google Flow's exact price of a planned generation, and generates nothing. project is the id of the project, " +
       'from flow_projects, type is image or video, and count is the number of outputs. total_credits is the price of all ' +
-      'outputs together: never multiply it by count. With a finished video in references, Flow edits that video. The answer then has edit: true, ' +
+      'outputs together: never multiply it by count. start_frame and end_frame make a video from one picture to another. With a finished video in references, Flow edits that video. The answer then has edit: true, ' +
       'the model that edits, the length of the edit in whole seconds (rounded down), and video_start and video_end, the seconds that Flow ' +
       'takes. Leave length out then, and model too, or give the one that edits. A video that is longer than Flow can edit needs video_start ' +
       'and video_end. Too many pictures or voices for the model, or seconds that are too few or too many, are an error with the limit. ' +
@@ -210,11 +231,14 @@ const tools: Record<string, FlowTool> = {
       type,
       model: setting
         .optional()
-        .describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). Left out: as Flow has it now, or the one that edits when references has a video'),
+        .describe(
+          `The model that the user chose, as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). ${CHOOSE_MODEL}. Left out: as Flow has it now, or the one that edits when references has a video`,
+        ),
       ratio: setting.optional().describe('The aspect ratio, such as 9:16. Left out: as Flow has it now'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Left out: as Flow has it now'),
       length: length.optional(),
       start_frame: start_frame.optional(),
+      end_frame: end_frame.optional(),
       references: references.optional(),
       voices: voices.optional(),
       video_start: video_start.optional(),
@@ -231,6 +255,7 @@ const tools: Record<string, FlowTool> = {
       'for this one generation. A call with a key that was used before never starts anything: it answers like flow_wait, with ' +
       'what became of the first call. So after a timeout or an error, call again with the same key and the same arguments. A new ' +
       'key can pay a second time: use one only for a new generation, or when credits_spent is 0 and the state is refused or failed. ' +
+      'The model decides the look and the price, so it is the user\'s choice: unless they named one, show them flow_models and ask before the first quote. ' +
       'The other arguments are those of flow_quote. resolution and length are needed ' +
       'whenever Flow has them for the model. With a finished video in references, Flow makes no new video from the prompt: it always edits that ' +
       'one, all of it or the part from video_start to video_end. The edit is a new item with only those seconds, and the first video stays as it was. Pictures can go with it, but no second video, no ' +
@@ -252,11 +277,12 @@ const tools: Record<string, FlowTool> = {
             'or leading zero. {{Charon}} points at the voice Charon, which must be in voices, such as: the man says "Hello" with the voice of {{Charon}}. {{ for anything else is an error, also without references, and nothing is started. The rest is sent as it is, at most with a space more next to a mention',
         ),
       type,
-      model: setting.describe('The model as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image)'),
+      model: setting.describe(`The model that the user chose, as Flow names it, such as Omni 1.2 Flash (video) or Nano Banana 3 (image). ${CHOOSE_MODEL}`),
       ratio: setting.describe('The aspect ratio, such as 9:16'),
       resolution: setting.optional().describe('Such as 720p (video) or 2k (image). Needed whenever Flow has it for the model'),
       length: length.optional().describe('The length of a new video in seconds. Needed whenever Flow has it for the model. Leave it out with a video in references'),
       start_frame: start_frame.optional(),
+      end_frame: end_frame.optional(),
       references: references.optional(),
       voices: voices.optional(),
       video_start: video_start.optional(),

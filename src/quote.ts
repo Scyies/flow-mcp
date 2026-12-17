@@ -35,7 +35,7 @@ const ALL_SAVED = 'flow-prompt-box-';
  * Media ids in the project: the picture that a video begins with, or references. Those are pictures, and for a video also
  * one video, which Flow then edits. `voices` are names of Flow's voices, for the people who speak in a video.
  */
-export type Attached = { start_frame?: string; references?: string[]; voices?: string[] } & Seconds;
+export type Attached = { start_frame?: string; end_frame?: string; references?: string[]; voices?: string[] } & Seconds;
 /** The part of the video in the references that Flow has to edit. Without a start it begins with the video, and without an end it goes to its end. */
 type Seconds = { video_start?: number; video_end?: number };
 /** All that the composer of a project is set to, as the arguments of a call say it. */
@@ -56,13 +56,18 @@ export function requireComposable(args: Composed): void {
 const NO_LENGTH = 'An image has no length. Leave length out';
 
 /** Only a video can begin with a picture or have voices. An image or a video takes references, each of them once. */
-function requireAttachable({ type, start_frame, references, voices, video_start, video_end }: Wanted & Attached): void {
+function requireAttachable({ type, start_frame, end_frame, references, voices, video_start, video_end }: Wanted & Attached): void {
   if (video_start !== undefined || video_end !== undefined) {
     if (type !== 'video') throw new Error('video_start and video_end are only for type video. Leave them out');
     if (references === undefined) throw new Error('video_start and video_end are the part of a video in references that Flow edits. Give that video in references, or leave them out');
     if (video_end !== undefined && video_end <= (video_start ?? 0)) throw new Error(`video_end is ${video_end}, and it has to be after video_start, ${video_start ?? 0}`);
   }
   if (start_frame !== undefined && type !== 'video') throw new Error('Only a video can begin with a picture. Leave start_frame out');
+  if (end_frame !== undefined) {
+    if (type !== 'video') throw new Error('Only a video can end with a picture. Leave end_frame out');
+    // Flow's price list has a last frame only together with a first one
+    if (start_frame === undefined) throw new Error('Flow makes a video that ends with a picture only when it begins with one too. Give start_frame, or leave end_frame out');
+  }
   if (voices) {
     if (type !== 'video') throw new Error('Only a video can have voices, and Flow drops them from an image without a word. Leave voices out');
     if (start_frame !== undefined) throw new Error('start_frame and voices use different video modes. Leave one of them out');
@@ -93,7 +98,7 @@ export async function withComposer<T extends object>(
   work?: (tab: FlowTab, quoted: Quoted) => Promise<T>,
   prepare?: (page: Page) => Promise<unknown>,
 ) {
-  const { project, start_frame, references } = wanted;
+  const { project, start_frame, end_frame, references } = wanted;
   requireComposable(wanted);
   const path = `/project/${project}`;
   let before: Settings | undefined;
@@ -107,6 +112,7 @@ export async function withComposer<T extends object>(
         const { account, page, labels, load, screenshot } = tab;
         const content = await readProject(page, project);
         const frame = start_frame === undefined ? null : pictureFor(content, start_frame, wanted);
+        const last = end_frame === undefined ? null : pictureFor(content, end_frame, wanted);
         const items = references === undefined ? null : referencesFor(content, references, wanted, mentioned);
         await waitForPlan(page);
         const prices = await readPrices(page);
@@ -129,12 +135,12 @@ export async function withComposer<T extends object>(
         isBack = false;
         await keepUnsaved(page);
         const quote = await setComposer(page, labels, asked)
-          .then(() => frame && attach(page, labels, frame))
+          .then(() => frame && attach(page, labels, frame, last && { picture: last, prices }))
           .then(() => items && attachReferences(page, labels, items, prices, mentioned, wanted))
           .then(async (attached) => {
             const voices = attached?.voices ?? [];
-            const quote = await readQuote(page, labels, asked, prices, { start_frame, references: items, cut: attached?.cut });
-            const given = { ...(start_frame && { start_frame }), ...(references && { references }), ...(voices.length && { voices: voices.map(({ title }) => title) }) };
+            const quote = await readQuote(page, labels, asked, prices, { start_frame, end_frame, references: items, cut: attached?.cut });
+            const given = { ...(start_frame && { start_frame }), ...(end_frame && { end_frame }), ...(references && { references }), ...(voices.length && { voices: voices.map(({ title }) => title) }) };
             return { ...quote, ...given, ...(await work?.(tab, { quote, prices, references: items ?? [], voices })) };
           })
           .catch(async (err) => {
@@ -362,16 +368,24 @@ async function chooseVideoType(page: Page, icon: RegExp, name: string): Promise<
 }
 
 /**
- * Puts the picture in the composer as the first frame, and opens the popup again. The page was loaded just before, so no
- * other picture is there. `claim` in src/generate.ts checks in the request that it is the right one.
+ * Puts the picture in the composer as the first frame, and `last` as the last one, and opens the popup again. The page was
+ * loaded just before, so no other picture is there. `claim` in src/generate.ts checks in the request that they are the right ones.
  */
-async function attach(page: Page, labels: Labels, picture: Item): Promise<void> {
+async function attach(page: Page, labels: Labels, picture: Item, last: { picture: Item; prices: Prices } | null): Promise<void> {
+  if (last) requireFramesRoom(last.prices, (await readComposer(page, labels)).settings);
   await chooseVideoType(page, /^\s*crop_free\s*$/, 'frames');
   await page.keyboard.press('Escape'); // closes the popup
   const bar = page.locator('flow-prompt-box flow-ingredient-bar');
+  const chips = bar.locator('flow-image-ingredient-chip');
   await (await shown(bar.locator('button').first(), 'the place for the first frame', THIS_FILE)).click({ timeout: 10_000 });
   await pickItem(page, labels, picture);
-  await shown(bar.locator('flow-image-ingredient-chip'), 'the picture in the composer', THIS_FILE);
+  await shown(chips, 'the picture in the composer', THIS_FILE);
+  if (last) {
+    // The bar then has the first frame, a button that swaps the two, and one empty place: the one for the last frame
+    await (await shown(bar.locator('button.empty-chip'), 'the place for the last frame', THIS_FILE)).click({ timeout: 10_000 });
+    await pickItem(page, labels, last.picture);
+    await shown(chips.nth(1), 'the last frame in the composer', THIS_FILE);
+  }
   await openComposer(page, labels);
 }
 
@@ -862,7 +876,7 @@ export async function readCredits(page: Page): Promise<number> {
 }
 
 /** Notes in the page that Flow's page got its own answer about the plan. */
-const notePlan = (page: Page) =>
+export const notePlan = (page: Page) =>
   page.addInitScript((procedure) => {
     const send = window.fetch;
     window.fetch = async (...args) => {
@@ -874,7 +888,7 @@ const notePlan = (page: Page) =>
   }, PLAN);
 
 /** Until Flow's page knows the plan, it offers what the smallest one has, at the prices of that one. Call it before `ask`. */
-const waitForPlan = (page: Page) =>
+export const waitForPlan = (page: Page) =>
   until(page, async () => {
     if (!(await page.evaluate(() => (window as any).knowsPlan)))
       throw new Error(`Flow's page did not get the plan of the account. If this happens every time, correct PLAN in ${THIS_FILE}`);
@@ -889,16 +903,16 @@ export const RESOLUTIONS: Record<string, number> = { '720p': 1, '1080p': 2, '4k'
 
 /**
  * The kinds of generation, and what the price list has for each. Flow's numbers: 1 is text, 3 an image's reference, 5 a
- * first frame, 6 a video's reference, and 18 to 20 come with the edit of a video. START in src/generate.ts has the request of each kind.
+ * first frame, 7 a last frame, 6 a video's reference, and 18 to 20 come with the edit of a video. START in src/generate.ts has the request of each kind.
  */
-const NEEDS = { image: '1', imageFromReferences: '1,3', video: '1', videoFromFrame: '1,5', videoFromReferences: '1,6', edit: '1,6,18,19,20' };
+const NEEDS = { image: '1', imageFromReferences: '1,3', video: '1', videoFromFrame: '1,5', videoFromFrames: '1,5,7', videoFromReferences: '1,6', edit: '1,6,18,19,20' };
 export type Use = keyof typeof NEEDS;
 
 /** What was attached: the items, as their types decide the kind, and the part of the video that Flow edits, if there is one. */
-type InComposer = { start_frame?: string; references?: Item[] | null; cut?: PricedCut | null };
+type InComposer = { start_frame?: string; end_frame?: string; references?: Item[] | null; cut?: PricedCut | null };
 
-export const useOf = (type: Settings['type'], { start_frame, references }: InComposer): Use =>
-  start_frame !== undefined ? 'videoFromFrame' : !references?.length ? type : hasVideo(references) ? 'edit' : `${type}FromReferences`;
+export const useOf = (type: Settings['type'], { start_frame, end_frame, references }: InComposer): Use =>
+  start_frame !== undefined ? (end_frame !== undefined ? 'videoFromFrames' : 'videoFromFrame') : !references?.length ? type : hasVideo(references) ? 'edit' : `${type}FromReferences`;
 
 const NEW_LIST = `Flow sends its price list in a new way. Correct listedFor in ${THIS_FILE}`;
 
@@ -906,7 +920,7 @@ const NEW_LIST = `Flow sends its price list in a new way. Correct listedFor in $
 type Listed = { id: string; mostReferences: number; mostVoices: number; rows: { seconds: number | null; credits: number }[] };
 
 /** What Flow's own price list has for this model and resolution, with any length. */
-function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<Settings, 'type' | 'model' | 'resolution'>, use: Use): Listed[] {
+export function listedFor({ models, plan }: Prices, { type, model, resolution }: Pick<Settings, 'type' | 'model' | 'resolution'>, use: Use): Listed[] {
   const isVideo = type === 'video';
   const number = RESOLUTIONS[resolution?.toLowerCase() ?? ''];
   try {
@@ -999,6 +1013,15 @@ export function requireRoom(prices: Prices, settings: Settings, count: number, v
     if (count > mostReferences) throw new Error(`Flow takes at most ${mostReferences} references for ${settings.model}, not ${count}`);
   }
   requireVoiceRoom(uses, voices, `for ${settings.model}`);
+}
+
+/** A video between two frames has fewer lengths than one from a first frame: Omni 1.2 Flash none over 10 s on 2026-12-16. */
+export function requireFramesRoom(prices: Prices, settings: Settings): void {
+  if (usesOf(prices, settings, 'videoFromFrames').length) return;
+  const { model, resolution, length } = settings;
+  const lengths = [...new Set(listedFor(prices, settings, 'videoFromFrames').flatMap(({ rows }) => rows.map(({ seconds }) => seconds!)))].sort((a, b) => a - b);
+  if (!lengths.length) throw new Error(`Flow does not make a video between two frames with ${model} at ${resolution}. Choose another resolution or model, or leave end_frame out`);
+  throw new Error(`Flow makes a video between two frames with ${model} at ${resolution} only ${lengths.join(', ')} s long, not ${length} s. Choose one of these lengths, or leave end_frame out`);
 }
 
 /** The totals only check the quote, and are never the answer. */

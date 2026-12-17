@@ -53,7 +53,7 @@ test('flow_stop says so when the browser does not run, and starts nothing', asyn
 
 test('every parameter of every tool says what it is', async () => {
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 10);
+  assert.equal(tools.length, 11);
   for (const { name, inputSchema } of tools)
     for (const [parameter, schema] of Object.entries(inputSchema.properties ?? {}))
       assert.match((schema as { description?: string }).description ?? '', /\S/, `${name}: ${parameter}`);
@@ -67,7 +67,7 @@ test('every tool gives all four hints, and only the ones that change nothing are
       [annotations?.readOnlyHint, annotations?.destructiveHint, annotations?.idempotentHint, annotations?.openWorldHint],
     ]),
   );
-  for (const name of ['flow_status', 'flow_projects', 'flow_assets', 'flow_quote', 'flow_wait'])
+  for (const name of ['flow_status', 'flow_projects', 'flow_assets', 'flow_models', 'flow_quote', 'flow_wait'])
     assert.deepEqual(hints[name], [true, false, true, true], name);
   assert.deepEqual(hints.flow_project_create, [false, false, false, true]);
   assert.deepEqual(hints.flow_upload, [false, false, true, true]);
@@ -150,7 +150,7 @@ test('flow_quote needs a project, a type and a count, and knows its other argume
   const { tools } = await client.listTools();
   const { inputSchema } = tools.find((tool) => tool.name === 'flow_quote')!;
   assert.deepEqual(inputSchema.required, ['project', 'type', 'count']);
-  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'references', 'voices', 'video_start', 'video_end', 'count']);
+  assert.deepEqual(Object.keys(inputSchema.properties!), ['project', 'type', 'model', 'ratio', 'resolution', 'length', 'start_frame', 'end_frame', 'references', 'voices', 'video_start', 'video_end', 'count']);
   const args = { project: '123e4567-e89b-12d3-a456-426614174000', type: 'video', count: 2 };
   assert.match(await failure('flow_quote', args), /not installed/);
   assert.match(await failure('flow_quote', { ...args, count: undefined }), /^Wrong arguments for flow_quote: .*\n.*at count/);
