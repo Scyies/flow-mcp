@@ -29,6 +29,15 @@ const sent = (text: string) => JSON.parse(JSON.parse(new URLSearchParams(text).g
 const framed = (media: unknown = own, last: unknown = null): unknown[] => [[null, null, [[[prompt]]]], 'veo_i2v_lite', 1, null, [null, media, last, null, null, [null, null, 1, 1]], [null, null, null, null, 'A', 'B']];
 const framedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'eb1hJf');
 const aFramedVideo = { id, use: 'videoFromFrame' as const, procedure: 'eb1hJf', type: 'video' as const, project, prompt: asText, count: 1, models: ['veo_i2v_lite'], frame: own };
+// Real, from 2026-12-16, Veo 3.1 - Lite and Omni 1.2 Flash the same: a first and a last frame, each with the part of it that Flow crops
+const twoFramed = (first: unknown = own, last: unknown = id, model = 'veo_3_1_interpolation_lite'): unknown[] => [
+  [null, null, [[[prompt]]]], model, 2, null,
+  [null, first, null, null, null, [0.21875, null, 0.78125, 1]],
+  [null, last, null, null, null, [0.341796875, null, 0.658203125, 1]],
+  [null, null, null, null, 'FE109268-6840-4816-8ABD-380228C26EBC', 'D66B5E8F-F941-4123-90FA-9D2B7047BA54'],
+];
+const twoFramedVideos = (...outputs: unknown[][]) => body([outputs, where, [own, 2]], 'nprQif');
+const aTwoFramedVideo = { ...aFramedVideo, use: 'videoFromFrames' as const, procedure: 'nprQif', models: ['veo_3_1_interpolation_lite'], ratio: 2, endFrame: id };
 
 const anImage = { id, use: 'image' as const, procedure: 'Z9cAtf', type: 'image' as const, project, prompt: asText, count: 1, models: ['BELUGA'] };
 const aVideoLike = { id, use: 'video' as const, procedure: 'YhhmEf', type: 'video' as const, project, prompt: asText, count: 1, models: ['veo_i2v_lite'] };
@@ -42,6 +51,9 @@ test('lets the generation out that was asked for, with our id and nothing else c
   claim(images(image()), { ...anImage, ratio: 1, resolution: 2 });
   claim(videos(video()), { ...aVideo, ratio: 2 });
   assert.deepEqual(sent(claim(framedVideos(framed()), aFramedVideo)), [[framed()], where, [id, 2]]);
+  assert.deepEqual(sent(claim(twoFramedVideos(twoFramed()), aTwoFramedVideo)), [[twoFramed()], where, [id, 2]]);
+  claim(twoFramedVideos(twoFramed(own, own)), { ...aTwoFramedVideo, endFrame: own }); // the same picture at both ends
+  claim(twoFramedVideos(twoFramed(own, id, 'macaron_cookie_i2v_fl_5s')), { ...aTwoFramedVideo, models: ['macaron_cookie_i2v_fl_5s'] });
 });
 
 // Real, from 2026-12-12: two references
@@ -483,6 +495,17 @@ for (const [name, text, asked, problem] of [
   ['another first frame', framedVideos(framed(id)), aFramedVideo, /the picture 123E4567-E89B-42D3-A456-426614174004.*not the one/],
   ['no first frame', body([[video(undefined, 'veo_i2v_lite')], where, [own, 2]], 'eb1hJf'), aFramedVideo, /the picture null/],
   ['a last frame too', framedVideos(framed(own, id)), aFramedVideo, /a second picture/],
+  ['another last frame', twoFramedVideos(twoFramed(own, project)), aTwoFramedVideo, /the last frame 123e4567-e89b-12d3-a456-426614174000.*not the one/],
+  ['the two frames swapped', twoFramedVideos(twoFramed(id, own)), aTwoFramedVideo, /frame 123E4567-E89B-42D3-A456-426614174005, which is not the one/],
+  ['no last frame', twoFramedVideos(twoFramed(own, null)), aTwoFramedVideo, /the last frame null/],
+  ['a last frame with a second picture', twoFramedVideos(twoFramed().with(5, [null, id, own, null, null, []])), aTwoFramedVideo, /a second picture in the last frame/],
+  ['a first frame with a second picture', twoFramedVideos(twoFramed().with(4, [null, own, id, null, null, []])), aTwoFramedVideo, /a second picture/],
+  ['two frames and something more', twoFramedVideos([...twoFramed(), ['x']]), aTwoFramedVideo, /something attached/],
+  ['two frames and something after the ratio', twoFramedVideos(twoFramed().with(3, ['x'])), aTwoFramedVideo, /something attached/],
+  ['two frames without the ids of the page', twoFramedVideos(twoFramed().with(6, null)), aTwoFramedVideo, /something attached/],
+  ['two frames with another model', twoFramedVideos(twoFramed(own, id, 'macaron_cookie_i2v_fl_15s')), aTwoFramedVideo, /the model macaron_cookie_i2v_fl_15s/],
+  ['two frames in another ratio', twoFramedVideos(twoFramed().with(2, 1)), aTwoFramedVideo, /another ratio/],
+  ['two frames as the procedure of one', body([[twoFramed()], where, [own, 2]], 'eb1hJf'), aTwoFramedVideo, /another procedure/],
   ['a first frame that nobody asked for', body([[framed()], where, [own, 2]], 'YhhmEf'), aVideoLike, /something attached/],
   ['a video of another length', videos(video(undefined, 'omni_15s')), aVideo, /the model omni_15s/],
   ['a video with more outputs', videos(video(), video()), aVideo, /2 outputs, not 1/],
@@ -752,6 +775,9 @@ test('arguments that are wrong whatever Flow shows are an error at once, without
   for (const [wrong, problem] of [
     [{ project: 'x' }, /is not a page of Flow/],
     [{ start_frame: own }, /Only a video can begin with a picture/],
+    [{ end_frame: own }, /Only a video can end with a picture/],
+    [{ type: 'video' as const, end_frame: own }, /ends with a picture only when it begins with one too/],
+    [{ type: 'video' as const, start_frame: id, end_frame: own, references: [project] }, /start_frame.*references.*Leave.*out/],
     [{ type: 'video' as const, start_frame: id, references: [own] }, /start_frame.*references.*Leave.*out/],
     [{ references: [own, own] }, /twice/],
     [{ length: 8 }, /An image has no length/],

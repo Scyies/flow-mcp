@@ -16,7 +16,7 @@ import { inFlowTab, type FlowTab } from './tab.ts';
 const THIS_FILE = 'src/generate.ts';
 
 /** Flow's requests that start a generation of each kind, by the names of the procedures that they call. */
-const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromReferences: 'MZZa6b', edit: 'jIps6' };
+const START: Record<Use, string> = { image: 'Z9cAtf', imageFromReferences: 'Z9cAtf', video: 'YhhmEf', videoFromFrame: 'eb1hJf', videoFromFrames: 'nprQif', videoFromReferences: 'MZZa6b', edit: 'jIps6' };
 /** What else may leave the page during a generation: what Flow's pages ask for by themselves. All of it only reads, but WuwhI, a usage report. orwuxb is the list of looks in Flow's picker. */
 const HARMLESS =
   'o30O0e NfrxTb Yizz8d KV2T2d cPZSdc nzlxg LPzVkd QLXvEd mrlkwd ngNC2 qJcgMc HTrJv yBhWQ Zzl0ze ve2Lsc DTaVef tRARke UpteDb xI9TVb as29s iFxMud orwuxb WuwhI'.split(' ');
@@ -301,6 +301,8 @@ type Armed = {
   models: string[];
   /** The media id of the picture that a video begins with. */
   frame?: string;
+  /** The media id of the picture that it ends with. */
+  endFrame?: string;
   /** The media ids of the reference pictures, in the order that Flow sends them. */
   references?: string[];
   /** The ids of the voices, in the order that Flow sends them. */
@@ -316,9 +318,9 @@ type Armed = {
 };
 
 /** The generation that was asked for and quoted, as `click` lets it out. */
-export function armedFor(id: string, { type, project, count, start_frame: frame, references, voices, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
+export function armedFor(id: string, { type, project, count, start_frame: frame, end_frame: endFrame, references, voices, video_start, video_end }: Asked, parts: Part[], quoted: Quoted): Armed {
   const { quote, prices, references: items } = quoted;
-  const use = useOf(type, { start_frame: frame, references: items });
+  const use = useOf(type, { start_frame: frame, end_frame: endFrame, references: items });
   const models = usesOf(prices, quote, use).filter(({ total }) => total === quote.total_credits).map(({ id }) => id);
   const { ratio, resolution } = NUMBERS[type];
   const numbers = { ratio: ratio[quote.ratio], resolution: resolution[quote.resolution?.toLowerCase() ?? ''] };
@@ -328,7 +330,7 @@ export function armedFor(id: string, { type, project, count, start_frame: frame,
   // The ids are those of the call, so that a mistake in between is seen. A pointer counts the video too, but Flow has it in
   // another place than the pictures
   const order = references && orderOf(references, parts, 'references').filter((id) => id !== edited?.id);
-  return { id, use, procedure: START[use], type, frame, references: order, voices: voices && orderOf(voices.map(voiceId), parts, 'voices'), video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
+  return { id, use, procedure: START[use], type, frame, endFrame, references: order, voices: voices && orderOf(voices.map(voiceId), parts, 'voices'), video, project, prompt: inFlow(parts, quoted), count, models, ...numbers, state: 'held' };
 }
 
 /**
@@ -377,7 +379,7 @@ export function watchGenerations(harmless: string[], claim: (body: string, armed
  * Checks Flow's request for a generation against what was asked for, and puts our id in the place of the page's own. Runs
  * in the page, so it can use nothing from this file. An error stops the request.
  */
-export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, references, voices, video, ratio, resolution }: Omit<Armed, 'state'>): string {
+export function claim(body: string, { id, use, procedure, type, project, prompt, count, models, frame, endFrame, references, voices, video, ratio, resolution }: Omit<Armed, 'state'>): string {
   const must = (is: boolean, what: string) => {
     if (!is) throw new Error(`Flow's request for the generation has ${what}. If this happens every time, correct claim in src/generate.ts`);
   };
@@ -395,6 +397,7 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
     imageFromReferences: { prompt: 8, model: 5, ratio: 4 },
     video: { prompt: 0, model: 1, ratio: 2 },
     videoFromFrame: { prompt: 0, model: 1, ratio: 2 },
+    videoFromFrames: { prompt: 0, model: 1, ratio: 2 },
     videoFromReferences: { prompt: 0, pictures: 1, model: 2, ratio: 3, ids: 5, voices: 7, resolution: 11 },
     edit: { video: 0, prompt: 1, model: 2, ratio: 3, ids: 4, pictures: 8, voices: 9, resolution: 12 },
   }[use];
@@ -458,12 +461,20 @@ export function claim(body: string, { id, use, procedure, type, project, prompt,
       // The resolution is last, and Flow leaves it out for 720p (1)
       must(same(output.slice(at.resolution), resolution === 1 ? [] : [[resolution]]), 'another resolution');
       if (at.video !== undefined) requireVideo(output[at.video], video!);
+    } else if (endFrame) {
+      // Seen on 2026-12-16 for Veo and Omni: the first frame after the ratio, the last one next to it, then two ids of Flow's page
+      must(output.length === 7 && output[3] === null, 'something attached to the prompt');
+      must(output[5]?.[1] === endFrame, `the last frame ${output[5]?.[1]}, which is not the one that was asked for`);
+      must([0, 2, 3, 4].every((i) => output[5][i] === null), 'a second picture in the last frame');
+      const ids = output[6];
+      must(ids?.length === 6 && ids.every((value: unknown, i: number) => (i < 4 ? value === null : isId(value))), 'something attached to the prompt');
     } else {
       // With a first frame, the field after the ratio has it, and the next one has what is there without
       must(isImage || [3, frame ? 6 : 5, frame ? 7 : 6].every((i) => (output[i] ?? null) === null), 'something attached to the prompt');
     }
     must(!frame || output[4]?.[1] === frame, `the picture ${output[4]?.[1]}, which is not the one that was asked for`);
     must(!frame || [2, 3, 4].every((i) => output[4][i] === null), 'a second picture');
+    must(!endFrame || frame !== undefined, 'a last frame without a first one');
     const model = output[at.model];
     must(models.includes(model), `the model ${model}, which is not the one of the quote (${models})`);
     must(ratio === undefined || output[at.ratio] === ratio, 'another ratio');
