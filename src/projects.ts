@@ -61,9 +61,11 @@ export async function flowProjectCreate(cfg: FlowConfig, { name }: { name: strin
 
 /**
  * Every project on Flow's home page. Flow loads 21 at a time: the next ones come when the element after the last card
- * gets into view, and after the last ones that element is gone.
+ * gets into view, and after the last ones that element is gone. Since 2026-12-17 the list is one of the home page's
+ * tabs, and its first item is the button for a new project.
  */
 async function readProjects(page: Page): Promise<Project[]> {
+  await showProjects(page);
   let count = -1;
   for (let deadline = 0; ; await sleep(100)) {
     const { cards, isComplete } = await page.evaluate(() => {
@@ -74,8 +76,9 @@ async function readProjects(page: Page): Promise<Project[]> {
         more.style.display = more.style.display ? '' : 'none';
         more.scrollIntoView();
       }
+      const items = [...(grid?.children ?? [])].filter((item) => !item.querySelector('.projects-grid-new-project-button'));
       return {
-        cards: [...(grid?.children ?? [])].map((card) => ({
+        cards: items.map((card) => ({
           href: card.querySelector('a[href*="/project/"]')?.getAttribute('href'),
           name: card.querySelector('.project-title-text')?.textContent?.trim(),
         })),
@@ -95,6 +98,16 @@ async function readProjects(page: Page): Promise<Project[]> {
           `If Flow changed its list, correct readProjects in ${THIS_FILE}`,
       );
   }
+}
+
+/**
+ * Opens the tab of the projects on Flow's home page. Flow remembers the tab that was open last, so the list and its
+ * button for a new project can be missing. The tab is found by its id, which is the same in every language.
+ */
+async function showProjects(page: Page): Promise<void> {
+  const tab = page.locator('[role="tab"][id$="-tab-projects"]');
+  await shown(tab, 'the tab of the projects on its home page', THIS_FILE);
+  if ((await tab.getAttribute('aria-selected')) !== 'true') await tab.click({ timeout: 10_000 });
 }
 
 /** The id of a project from a link to its page, without what can follow it, such as /, ?hl=en or #. */
